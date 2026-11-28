@@ -266,6 +266,32 @@ test('the Bytspot team approves a venue as controlled and can return it to liste
   });
 });
 
+test('an admin sets a venue capacity and can clear it back to the category estimate', async () => {
+  await withAdmin(async () => {
+    const writes: any[] = [];
+    const restores = [
+      stub(db.venue, 'findUnique', async ({ where }: any) => (
+        where.id === 'ven_1' ? { id: 'ven_1', category: 'bar' } : null
+      )),
+      stub(db.venue, 'update', async (args: any) => { writes.push(args); return args.data; }),
+    ];
+    try {
+      assert.deepEqual(await adminCaller().admin.places.setCapacity({ venueId: 'ven_1', capacity: 90 }), {
+        people: 90, source: 'venue',
+      });
+      assert.deepEqual(writes[0].data, { capacity: 90 });
+      const cleared = await adminCaller().admin.places.setCapacity({ venueId: 'ven_1', capacity: null });
+      assert.equal(cleared.source, 'category-estimate');
+      assert.equal(typeof cleared.people, 'number');
+      assert.deepEqual(writes[1].data, { capacity: null });
+      await assert.rejects(() => adminCaller().admin.places.setCapacity({ venueId: 'ven_gone', capacity: 40 }), { code: 'NOT_FOUND' });
+      await assert.rejects(() => adminCaller().admin.places.setCapacity({ venueId: 'ven_1', capacity: 0 }), { code: 'BAD_REQUEST' });
+    } finally {
+      restores.reverse().forEach((restore) => restore());
+    }
+  });
+});
+
 test('an admin approves or rejects vendor media and switches premium video hosting', async () => {
   await withAdmin(async () => {
     const media: any[] = [];

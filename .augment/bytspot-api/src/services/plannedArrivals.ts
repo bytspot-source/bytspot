@@ -6,8 +6,8 @@ import { zonedInstant } from '../vendor/availability';
  * How many distinct plans expect to arrive at a venue, by slot.
  *
  * Server-only. This is not mounted on a guest router, and Plan serialization
- * does not copy `venueId` or `arrivesAt`. Nash (N2) will read it when ranking;
- * a guest must not.
+ * does not copy `venueId` or `arrivesAt`. Nash N2 records a capacity beside
+ * these counts and does not rank on them. A guest must not see either.
  *
  * Slots are boundaries on the America/New_York clock, the launch market's
  * zone. A count is distinct plans, not items: two stops of one plan in the

@@ -161,7 +161,14 @@ export function planStopStore(db: PlanStopDb): PlanStopStore {
       return rows.flatMap((row) => (row.googlePlaceId ? [{ id: row.id, googlePlaceId: row.googlePlaceId }] : []));
     },
     async write(id, data) {
-      await db.planItem.update({ where: { id }, data });
+      // Each column is written only while it is still null, so a second run
+      // and a value stored after this row was read both leave it alone.
+      if (data.venueId) {
+        await db.planItem.updateMany({ where: { id, venueId: null }, data: { venueId: data.venueId } });
+      }
+      if (data.arrivesAt) {
+        await db.planItem.updateMany({ where: { id, arrivesAt: null }, data: { arrivesAt: data.arrivesAt } });
+      }
     },
   };
 }

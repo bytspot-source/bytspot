@@ -4,6 +4,7 @@ import {
   assertBackfillAllowed,
   backfillPlanStops,
   planStopPatch,
+  planStopStore,
   stampForPlanItem,
   type PlanStopRow,
   type PlanStopStore,
@@ -104,6 +105,46 @@ test('backfill writes the derived stop once and a dry run writes nothing', async
   const dry = await backfillPlanStops(store, { dryRun: true, batchSize: 10 });
   assert.equal(dry.updated, 2);
   assert.deepEqual(writes, []);
+});
+
+test('a second run writes nothing, and a write will not replace a value already stored', async () => {
+  const partyAt = at('2026-12-04T23:00:00Z');
+  const rows = [
+    row({ id: 'party', party: { startsAt: partyAt, arrivalVenueId: 'venue-party' } }),
+    row({ id: 'kept', venueId: 'kept', arrivesAt: partyAt, party: { startsAt: at('2026-12-05T01:00:00Z'), arrivalVenueId: 'other' } }),
+  ];
+  const writes: { id: string; data: { venueId?: string; arrivesAt?: Date } }[] = [];
+  const store: PlanStopStore = {
+    listIncomplete: async (cursor) => (cursor ? [] : rows.filter((item) => item.venueId == null || item.arrivesAt == null)),
+    venuesForPlaceIds: async () => [],
+    write: async (id, data) => {
+      writes.push({ id, data });
+      const item = rows.find((candidate) => candidate.id === id)!;
+      if (item.venueId == null && data.venueId) item.venueId = data.venueId;
+      if (item.arrivesAt == null && data.arrivesAt) item.arrivesAt = data.arrivesAt;
+    },
+  };
+  const first = await backfillPlanStops(store, { batchSize: 10 });
+  assert.equal(first.updated, 1);
+  writes.length = 0;
+  const second = await backfillPlanStops(store, { batchSize: 10 });
+  assert.equal(second.updated, 0);
+  assert.deepEqual(writes, []);
+  assert.equal(rows[1].venueId, 'kept');
+
+  const calls: { where: unknown; data: unknown }[] = [];
+  const db = {
+    planItem: {
+      updateMany: async (args: { where: unknown; data: unknown }) => { calls.push(args); return { count: 0 }; },
+      update: async () => { throw new Error('a backfill write must not replace a column unconditionally'); },
+    },
+    venue: { findMany: async () => [] },
+  };
+  await planStopStore(db as never).write('item-1', { venueId: 'venue-party', arrivesAt: partyAt });
+  assert.deepEqual(calls, [
+    { where: { id: 'item-1', venueId: null }, data: { venueId: 'venue-party' } },
+    { where: { id: 'item-1', arrivesAt: null }, data: { arrivesAt: partyAt } },
+  ]);
 });
 
 test('the backfill refuses production and never echoes a database URL', () => {

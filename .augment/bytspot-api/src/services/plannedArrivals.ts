@@ -10,8 +10,10 @@ import { zonedInstant } from '../vendor/availability';
  * these counts and does not rank on them. A guest must not see either.
  *
  * Slots are boundaries on the America/New_York clock, the launch market's
- * zone. A count is distinct plans, not items: two stops of one plan in the
- * same slot are one arrival. Cancelled items, cancelled plans, deleted plans,
+ * zone. A count is distinct plans, not items and not people: two stops of one
+ * plan in the same slot are one arrival. Nash N3 sums stored headcount in
+ * arrivalLoad.ts and does not change this count or Prime Path's order.
+ * Cancelled items, cancelled plans, deleted plans,
  * proposed plans whose invite has expired, and confirmed plans that have
  * ended are left out. The plan asking (planId) is left out so it is not
  * counted as its own competition.
@@ -201,7 +203,7 @@ function defaultReader(): ArrivalReader {
   };
 }
 
-function slotMinutesOf(value: number | undefined): number {
+export function slotMinutesOf(value: number | undefined): number {
   const minutes = value ?? 30;
   if (!Number.isInteger(minutes) || minutes < 1 || minutes > 24 * 60) {
     throw new RangeError('slotMinutes must be a whole number of minutes from 1 to 1440.');
@@ -237,13 +239,13 @@ function addCalendarDays(year: number, month: number, day: number, days: number)
   return { year: shifted.getUTCFullYear(), month: shifted.getUTCMonth() + 1, day: shifted.getUTCDate() };
 }
 
-function slotStartContaining(instant: Date, slotMinutes: number): Date {
+export function slotStartContaining(instant: Date, slotMinutes: number): Date {
   const wall = wallParts(instant);
   const floored = Math.floor(wall.minuteOfDay / slotMinutes) * slotMinutes;
   return zonedInstant(wall.year, wall.month, wall.day, floored, ARRIVAL_TIME_ZONE);
 }
 
-function nextSlotStart(slotStart: Date, slotMinutes: number): Date {
+export function nextSlotStart(slotStart: Date, slotMinutes: number): Date {
   const wall = wallParts(slotStart);
   const advanced = wall.minuteOfDay + slotMinutes;
   const carry = Math.floor(advanced / (24 * 60));
@@ -252,7 +254,7 @@ function nextSlotStart(slotStart: Date, slotMinutes: number): Date {
   return zonedInstant(date.year, date.month, date.day, minuteOfDay, ARRIVAL_TIME_ZONE);
 }
 
-function slotsInWindow(from: Date, to: Date, slotMinutes: number): Date[] {
+export function slotsInWindow(from: Date, to: Date, slotMinutes: number): Date[] {
   if (!(from < to)) return [];
   const slots: Date[] = [];
   let cursor = slotStartContaining(from, slotMinutes);

@@ -30,6 +30,7 @@ import { linkMenuVenue, MenuEvidenceError } from '../services/menuEvidence';
 import { pitchUrl, signPitchCode } from '../services/pitchLink';
 import type { DiscoveryRail } from '../services/discoveryTaxonomy';
 import { placesListInput, queryPlaces, type PlaceRow } from '../services/adminLists';
+import { VENUE_CAPACITY_MAX, resolveVenueCapacity } from '../services/venueCapacity';
 
 /**
  * What a listed place is filed under, grouped by the Discover rail it lands on.
@@ -157,7 +158,7 @@ async function forgetVenueLists(): Promise<void> {
 const listedSelect = {
   id: true, name: true, slug: true, address: true, category: true, googlePlaceId: true, discoverable: true,
   bookingProvider: true, bookingUrl: true, bookingCheckedAt: true, bookingExpiresAt: true, listedAt: true,
-  onlineOnly: true, website: true, verificationNote: true, verifiedAt: true,
+  onlineOnly: true, website: true, verificationNote: true, verifiedAt: true, capacity: true,
 } satisfies Prisma.VenueSelect;
 
 /** Indirection so tests can substitute the geocoder, same pattern as objectStoreHandle. */
@@ -262,6 +263,9 @@ export const adminPlacesRouter = router({
           bookingStale: Boolean(v.bookingUrl) && !bookingLinkFresh(v.bookingCheckedAt, now.getTime()),
           bookingDueAt: v.bookingUrl && v.bookingCheckedAt ? bookingLinkCheck(v.bookingCheckedAt, now.getTime()).dueAt : null,
           numbers: numbers.get(v.id)!,
+          // The venue's own number, or null when the category estimate applies.
+          capacity: v.capacity,
+          capacitySource: resolveVenueCapacity({ capacity: v.capacity, category: v.category }).source,
         })),
       };
     }),
@@ -590,5 +594,31 @@ export const adminPlacesRouter = router({
       const { code, expiresAt } = signPitchCode(venue.id);
       auditAdminAction({ actorId: ctx.user.userId, actorEmail: ctx.user.email, group, action: 'admin.places.pitchLink', detail: { venueId: venue.id } });
       return { url: pitchUrl(code), expiresAt, numbers: (await loadPitchNumbers([venue], new Date())).get(venue.id)! };
+    }),
+
+  /**
+   * The headcount this venue states, or null to clear it and use the proposed
+   * category estimate again. Neither number is a live crowd.
+   */
+  setCapacity: protectedProcedure
+    .use(rateLimitMiddleware({ windowMs: 60_000, max: 30, label: 'admin-places-capacity' }))
+    .input(z.object({
+      venueId: z.string().min(1).max(64),
+      capacity: z.number().int().min(1).max(VENUE_CAPACITY_MAX).nullable(),
+    }))
+    .mutation(async ({ ctx, input }) => {
+      const group = assertBytspotAdmin(ctx.user);
+      const venue = await db.venue.findUnique({
+        where: { id: input.venueId },
+        select: { id: true, category: true },
+      });
+      if (!venue) throw new TRPCError({ code: 'NOT_FOUND', message: 'That venue does not exist.' });
+      await db.venue.update({ where: { id: venue.id }, data: { capacity: input.capacity } });
+      auditAdminAction({
+        actorId: ctx.user.userId, actorEmail: ctx.user.email, group, action: 'admin.places.setCapacity',
+        detail: { venueId: venue.id, capacity: input.capacity ?? 'cleared' },
+      });
+      await forgetVenueLists();
+      return resolveVenueCapacity({ capacity: input.capacity, category: venue.category });
     }),
 });

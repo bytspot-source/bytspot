@@ -201,7 +201,9 @@ export async function sendVenueCrowdAlert(input: {
     });
     return deliverPushNotification({
       userIds: savedSpots.map((savedSpot) => savedSpot.userId),
-      category: 'nearby',
+      // The iOS settings screen no longer offers Nearby, and it stores that
+      // switch off. Saved-spot crowd alerts follow Reminders instead.
+      category: 'reminders',
       title: input.title,
       body: input.body,
       url: venueNotificationUrl(input.venueSlug),

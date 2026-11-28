@@ -6,6 +6,7 @@ import {
   deliverPushNotification,
   readPushDeliveryTotals,
   resetPushDeliveryTotalsForTests,
+  sendVenueCrowdAlert,
 } from './notificationDelivery';
 import { pushPresentation, pushThreadId } from './pushPresentation';
 
@@ -104,4 +105,55 @@ test('The payload carries presentation and only Bytspot action routes', () => {
   });
   assert.deepEqual(payload.actions, { directions: 'https://bytspot.app/party/p_1?intent=arrival' });
   assert.equal('actions' in apnsPayload({ title: 't', body: 'b', url: 'https://bytspot.app/discover', type: 'packed' }), false);
+});
+
+const packedCopy = {
+  venueId: 'venue-1',
+  venueName: 'The Optimist',
+  venueSlug: 'the-optimist',
+  title: '🔴 Packed Alert — Bytspot',
+  body: 'The Optimist just hit Packed. Check it out or find alternatives nearby.',
+  type: 'packed' as const,
+};
+
+function device(prefs: unknown) {
+  return { token: 'a'.repeat(64), environment: 'production', user: { notificationPrefs: prefs } };
+}
+
+test('a saved-spot crowd alert follows reminders, even when nearby is off', async () => {
+  let query: { where?: { venueId?: string }; select?: { userId?: boolean } } | undefined;
+  (db.savedSpot as any).findMany = async (input: typeof query) => {
+    query = input;
+    return [{ userId: 'usr_saved' }, { userId: 'usr_saved' }, { userId: 'usr_other' }];
+  };
+  // The iOS settings draft stores nearby as false and no longer shows that switch.
+  // Reminders stays the member's choice, and it defaults on.
+  iosPushDevice.findMany = async () => [device({ push: { reminders: true, nearby: false } })];
+
+  const result = await sendVenueCrowdAlert(packedCopy);
+
+  assert.deepEqual(query, { where: { venueId: 'venue-1' }, select: { userId: true } });
+  assert.equal(result.targetedUsers, 2);
+  assert.equal(result.devices, 1);
+  assert.equal(result.skipped, 1);
+});
+
+test('turning reminders off stops a crowd alert even when nearby is still on', async () => {
+  (db.savedSpot as any).findMany = async () => [{ userId: 'usr_saved' }];
+  iosPushDevice.findMany = async () => [device({ push: { reminders: false, nearby: true } })];
+
+  const result = await sendVenueCrowdAlert({ ...packedCopy, type: 'opened-up' });
+
+  assert.equal(result.targetedUsers, 1);
+  assert.equal(result.devices, 0);
+  assert.equal(result.sent, 0);
+});
+
+test('a member who never set push preferences still gets a crowd alert', async () => {
+  (db.savedSpot as any).findMany = async () => [{ userId: 'usr_saved' }];
+  iosPushDevice.findMany = async () => [device(null)];
+
+  const result = await sendVenueCrowdAlert(packedCopy);
+
+  assert.equal(result.devices, 1);
 });

@@ -4,7 +4,7 @@
  * Checks *live* crowd levels (door / user_report / sensor) every 15
  * minutes and sends push notifications for two key transitions.
  * Typical / simulation rows are ignored — a day-part curve is not a sensor.
- *   1. Venue just hit Packed (level ≥ 4)  → alert saved-spot owners who opted into nearby push
+ *   1. Venue just hit Packed (level ≥ 4)  → alert saved-spot owners who allow reminder pushes
  *   2. Venue dropped from Packed to Active/Chill (level ≤ 2) → "spot opened up" alert
  *
  * Previous levels are cached in Redis (or skipped on first run).

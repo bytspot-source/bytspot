@@ -79,6 +79,7 @@ import { hostDiscoveryTags } from './hostTaxonomy';
 import { dayPartForNeed, filterDiscoverableParties, discoverablePartyWhere, type DiscoverablePartyFacts } from './primePathCandidates';
 import { matchedAvoidTag, normalizePreferences } from './preferenceFit';
 import { LIVE_CROWD_FRESH_MS } from './latestCrowd';
+import { isQuietHours, newYorkClock } from './quietHours';
 import {
   TYPICAL_LABELS,
   clampLevel,
@@ -93,11 +94,12 @@ export const VIBE_MAX_SENDS_PER_DAY = 1;
 export const VIBE_MAX_SENDS_PER_WEEK = 3;
 /** A first run, or a cursor older than this, does not walk the whole catalog. */
 export const VIBE_LOOKBACK_MS = 7 * 24 * 60 * 60 * 1000;
-export const VIBE_QUIET_TIME_ZONE = 'America/New_York';
-/** Quiet from this hour inclusive… */
-export const VIBE_QUIET_START_HOUR = 22;
-/** …until this hour exclusive. 9:00 AM is a sending hour. */
-export const VIBE_QUIET_END_HOUR = 9;
+export {
+  QUIET_HOURS_TIME_ZONE as VIBE_QUIET_TIME_ZONE,
+  QUIET_HOURS_START_HOUR as VIBE_QUIET_START_HOUR,
+  QUIET_HOURS_END_HOUR as VIBE_QUIET_END_HOUR,
+  isQuietHours as isVibeQuietHours,
+} from './quietHours';
 export const VIBE_DEDUPE_PREFIX = 'vibe.match:';
 
 const WATERMARK_KEY = 'push:vibe-matches:watermark';
@@ -261,39 +263,6 @@ export function crowdCurveFor(text: string | null | undefined): string | null {
   const kind = dayPartCategory(raw);
   if (kind === 'venue' || kind === 'parking') return null;
   return kind;
-}
-
-interface NewYorkClock {
-  hour: number;
-  weekday: number;
-  dayStart: Date;
-}
-
-function newYorkClock(now: Date): NewYorkClock {
-  const parts = new Intl.DateTimeFormat('en-US', {
-    timeZone: VIBE_QUIET_TIME_ZONE,
-    year: 'numeric', month: '2-digit', day: '2-digit',
-    hour: '2-digit', weekday: 'short',
-    hourCycle: 'h23',
-  }).formatToParts(now);
-  const get = (type: string) => parts.find((part) => part.type === type)?.value ?? '';
-  let hour = Number(get('hour'));
-  if (hour === 24) hour = 0;
-  const weekday = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'].indexOf(get('weekday'));
-  const zone = new Intl.DateTimeFormat('en-US', { timeZone: VIBE_QUIET_TIME_ZONE, timeZoneName: 'longOffset' })
-    .formatToParts(now).find((part) => part.type === 'timeZoneName')?.value ?? 'GMT-05:00';
-  const offset = zone.match(/GMT([+-]\d{2}:\d{2})/)?.[1] ?? '-05:00';
-  return {
-    hour,
-    weekday,
-    dayStart: new Date(`${get('year')}-${get('month')}-${get('day')}T00:00:00${offset}`),
-  };
-}
-
-/** 10:00 PM inclusive through 9:00 AM exclusive, America/New_York. */
-export function isVibeQuietHours(now: Date): boolean {
-  const { hour } = newYorkClock(now);
-  return hour >= VIBE_QUIET_START_HOUR || hour < VIBE_QUIET_END_HOUR;
 }
 
 function formatHourLabel(hour: number): string {
@@ -507,7 +476,7 @@ function liveReading(row: { level: number; label: string | null; source: string;
 }
 
 export async function sendVibeMatches(now: Date = new Date(), options: VibeMatchOptions = {}): Promise<VibeMatchJobResult> {
-  if (isVibeQuietHours(now)) return emptyResult(true, null);
+  if (isQuietHours(now)) return emptyResult(true, null);
 
   const redis = options.redis === undefined ? getRedis() : options.redis;
   const since = options.since ? clampSince(options.since, now) : await readSince(now, redis);

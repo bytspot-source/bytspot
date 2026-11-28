@@ -15,6 +15,7 @@ import { getRedis } from '../lib/redis';
 import { sendVenueCrowdAlert } from './notificationDelivery';
 import { isLiveOccupancySource } from './typicalOccupancy';
 import { withLatestCrowd } from './latestCrowd';
+import { isQuietHours } from './quietHours';
 
 const prevKey = (venueId: string) => `crowd:prev:${venueId}`;
 
@@ -25,9 +26,12 @@ export interface CrowdAlertResult {
   checkedAt: string;
 }
 
-export async function runCrowdAlerts(): Promise<CrowdAlertResult> {
+export async function runCrowdAlerts(now = new Date()): Promise<CrowdAlertResult> {
   const redis = getRedis();
   const alerts: { venue: string; type: string }[] = [];
+  // Quiet hours still advance the previous level, so morning does not send
+  // the transition that happened overnight. The push itself is dropped.
+  const quiet = isQuietHours(now);
 
   const venues = await withLatestCrowd(await db.venue.findMany({
     where: { discoverable: true },
@@ -50,7 +54,7 @@ export async function runCrowdAlerts(): Promise<CrowdAlertResult> {
     }
 
     // ── Transition: any → Packed ─────────────────────
-    if (currentLevel >= 4 && (prevLevel === null || prevLevel < 4)) {
+    if (!quiet && currentLevel >= 4 && (prevLevel === null || prevLevel < 4)) {
       await sendVenueCrowdAlert({
         venueId: venue.id,
         venueName: venue.name,
@@ -58,13 +62,14 @@ export async function runCrowdAlerts(): Promise<CrowdAlertResult> {
         title: '🔴 Packed Alert — Bytspot',
         body: `${venue.name} just hit Packed. Check it out or find alternatives nearby.`,
         type: 'packed',
+        now,
       }).catch(() => {});
       alerts.push({ venue: venue.name, type: 'packed' });
       console.log(`[crowd-alerts] Packed alert sent for ${venue.name}`);
     }
 
     // ── Transition: Packed → Active/Chill ────────────
-    if (prevLevel !== null && prevLevel >= 4 && currentLevel <= 2) {
+    if (!quiet && prevLevel !== null && prevLevel >= 4 && currentLevel <= 2) {
       await sendVenueCrowdAlert({
         venueId: venue.id,
         venueName: venue.name,
@@ -72,6 +77,7 @@ export async function runCrowdAlerts(): Promise<CrowdAlertResult> {
         title: '🟢 Your Spot Opened Up — Bytspot',
         body: `${venue.name} just dropped to ${current.label}. Head over now!`,
         type: 'opened-up',
+        now,
       }).catch(() => {});
       alerts.push({ venue: venue.name, type: 'opened-up' });
       console.log(`[crowd-alerts] Opened-up alert sent for ${venue.name}`);

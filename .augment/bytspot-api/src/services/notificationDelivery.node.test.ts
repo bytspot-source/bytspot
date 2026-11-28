@@ -157,3 +157,39 @@ test('a member who never set push preferences still gets a crowd alert', async (
 
   assert.equal(result.devices, 1);
 });
+
+const dropped = {
+  targetedUsers: 0, devices: 0, sent: 0, skipped: 0, permanentFailures: 0, temporaryFailures: 0,
+};
+
+/** 21:59 and 09:00 send. 22:00 and 08:59 are quiet. July is EDT, November is EST. */
+const QUIET_HOURS: { label: string; at: string; send: boolean }[] = [
+  { label: '21:59 ET in November', at: '2026-11-29T02:59:00.000Z', send: true },
+  { label: '22:00 ET in November', at: '2026-11-29T03:00:00.000Z', send: false },
+  { label: '08:59 ET in November', at: '2026-11-28T13:59:00.000Z', send: false },
+  { label: '09:00 ET in November', at: '2026-11-28T14:00:00.000Z', send: true },
+  { label: '21:59 ET in July', at: '2026-07-16T01:59:00.000Z', send: true },
+  { label: '22:00 ET in July', at: '2026-07-16T02:00:00.000Z', send: false },
+  { label: '08:59 ET in July', at: '2026-07-15T12:59:00.000Z', send: false },
+  { label: '09:00 ET in July', at: '2026-07-15T13:00:00.000Z', send: true },
+];
+
+test('saved-spot crowd alerts are dropped from 10 PM until 9 AM New York, including across DST', async () => {
+  for (const sample of QUIET_HOURS) {
+    let looked = false;
+    (db.savedSpot as any).findMany = async () => {
+      looked = true;
+      return [{ userId: 'usr_saved' }];
+    };
+    iosPushDevice.findMany = async () => [device({ push: { reminders: true, nearby: false } })];
+    const result = await sendVenueCrowdAlert({ ...packedCopy, now: new Date(sample.at) });
+    if (sample.send) {
+      assert.equal(looked, true, sample.label);
+      assert.equal(result.devices, 1, sample.label);
+      assert.equal(result.skipped, 1, sample.label);
+    } else {
+      assert.equal(looked, false, `${sample.label} must not look up who saved the venue`);
+      assert.deepEqual(result, dropped, sample.label);
+    }
+  }
+});

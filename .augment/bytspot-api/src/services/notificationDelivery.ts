@@ -8,6 +8,7 @@ import {
   invalidateIosPushDevice,
   type PushCategory,
 } from './iosPushDevices';
+import { isQuietHours } from './quietHours';
 
 export interface NotificationDeliveryResult {
   targetedUsers: number;
@@ -186,6 +187,15 @@ export async function deliverPushNotification(input: {
   }
 }
 
+const nothingSent: NotificationDeliveryResult = {
+  targetedUsers: 0,
+  devices: 0,
+  sent: 0,
+  skipped: 0,
+  permanentFailures: 0,
+  temporaryFailures: 0,
+};
+
 export async function sendVenueCrowdAlert(input: {
   venueId: string;
   venueName: string;
@@ -193,7 +203,11 @@ export async function sendVenueCrowdAlert(input: {
   title: string;
   body: string;
   type: 'packed' | 'opened-up';
+  /** Clock for quiet hours. Callers omit it; tests pin a New York instant. */
+  now?: Date;
 }): Promise<NotificationDeliveryResult> {
+  // 10 PM–9 AM New York. Dropped, not queued: the reading will be stale by morning.
+  if (isQuietHours(input.now ?? new Date())) return { ...nothingSent };
   try {
     const savedSpots = await db.savedSpot.findMany({
       where: { venueId: input.venueId },

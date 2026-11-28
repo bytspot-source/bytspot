@@ -1,6 +1,7 @@
 import { db } from '../lib/db';
 import { getRedis } from '../lib/redis';
 import { deliverPushNotification } from './notificationDelivery';
+import { isQuietHours } from './quietHours';
 import { legsForPlan, type PlanLeg } from './planLegs';
 
 const HOUR_MS = 60 * 60 * 1000;
@@ -57,6 +58,9 @@ export async function alertPlansOfBusyStop(input: {
   skipUserIds: readonly string[];
   now: Date;
 }): Promise<number> {
+  // Same window as a saved-spot crowd alert. A dropped report is not retried:
+  // the confirmation expires, and holding it would announce a stale line.
+  if (isQuietHours(input.now)) return 0;
   const venue = await db.venue.findUnique({ where: { id: input.venueId }, select: { googlePlaceId: true } });
   if (!venue) return 0;
   const matches = await db.planItem.findMany({

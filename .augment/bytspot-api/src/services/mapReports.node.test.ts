@@ -19,7 +19,8 @@ import {
   type MapReportChange,
   type ReportVote,
 } from './mapReports';
-import { busyStopMessage, nextStopItemId, planIsLive } from './mapReportAlerts';
+import { alertPlansOfBusyStop, busyStopMessage, nextStopItemId, planIsLive } from './mapReportAlerts';
+import { isQuietHours } from './quietHours';
 import { readRelayedPayload, relayPublicKey, verifyRelaySignature } from './mapReportRelay';
 import type { PlanLeg } from './planLegs';
 
@@ -302,7 +303,51 @@ test('confirming a packed report alerts the members going whose next stop it is,
   await new Promise((resolve) => setTimeout(resolve, 20));
   assert.deepEqual(itemWhere.OR, [{ party: { arrivalVenueId: 'v1' } }, { placeId: 'gp1' }]);
   const pushed = writes.filter((w) => w.op === 'push.devices').map((w) => w.args.where.userId.in);
-  assert.deepEqual(pushed, [['friend']], 'p2 is heading elsewhere first; the reporter already knows');
+  if (isQuietHours(new Date())) {
+    assert.deepEqual(pushed, [], 'a confirmation during quiet hours is dropped, not sent');
+  } else {
+    assert.deepEqual(pushed, [['friend']], 'p2 is heading elsewhere first; the reporter already knows');
+  }
+});
+
+test('a busy-stop alert is dropped from 10 PM until 9 AM New York and is not held for morning', async () => {
+  const afternoon = new Date('2026-11-28T20:00:00.000Z');
+  const item = (id: string, position: number, startsAt: Date | null) => ({
+    id, position, createdAt: afternoon, needKind: 'nightlife', title: id,
+    party: startsAt ? { startsAt, endsAt: null, lat: null, lng: null, capacity: null } : null,
+    offer: null,
+  });
+  const plans = [
+    {
+      id: 'p1', lifecycle: 'confirmed', startsAt: new Date(afternoon.getTime() - 60 * MIN), endsAt: null, expiresAt: null, deletedAt: null,
+      items: [item('dinner', 0, new Date(afternoon.getTime() - 60 * MIN)), item('stop', 1, null)],
+      participants: [{ userId: 'friend' }, { userId: 'reporter' }],
+    },
+  ];
+  const arm = () => {
+    venue.findUnique = async () => { throw new Error('quiet hours must not read the venue'); };
+    planItem.findMany = async () => { throw new Error('quiet hours must not read stops'); };
+    plan.findMany = async () => { throw new Error('quiet hours must not read plans'); };
+  };
+  for (const at of ['2026-11-29T03:00:00.000Z', '2026-11-28T13:59:00.000Z', '2026-07-16T02:00:00.000Z', '2026-07-15T12:59:00.000Z']) {
+    arm();
+    const sent = await alertPlansOfBusyStop({
+      venueId: 'v1', venueName: 'MJQ', kind: 'packed', skipUserIds: ['reporter'], now: new Date(at),
+    });
+    assert.equal(sent, 0, at);
+  }
+
+  venue.findUnique = async () => ({ googlePlaceId: 'gp1' });
+  planItem.findMany = async () => [{ id: 'stop', planId: 'p1' }];
+  plan.findMany = async () => plans;
+  pushDevice.findMany = rec('push.devices', () => [{ token: 'a'.repeat(64), environment: 'production', user: { notificationPrefs: null } }]);
+  const sent = await alertPlansOfBusyStop({
+    venueId: 'v1', venueName: 'MJQ', kind: 'packed', skipUserIds: ['reporter'], now: afternoon,
+  });
+  assert.equal(sent, 1);
+  const pushed = writes.filter((w) => w.op === 'push.devices').map((w) => w.args.where.userId.in);
+  assert.deepEqual(pushed, [['friend']]);
+  assert.equal(busyStopMessage('packed', 'MJQ').body, 'Members nearby confirmed MJQ is packed right now.');
 });
 
 test('a police report confirmation alerts no plan', async () => {

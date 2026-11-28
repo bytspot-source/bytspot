@@ -3,10 +3,29 @@
  *
  * Not part of migrate deploy and not run at process start. Production, a
  * Render host, and any database on render.com are refused. Counts are the
- * only thing printed.
+ * only thing printed. A column that already has a value is not replaced, so
+ * running it again changes nothing the first run wrote.
  *
- *   BYTSPOT_BACKFILL_PLAN_STOPS=1 npx tsx src/scripts/backfillPlanStops.ts --dry-run
- *   BYTSPOT_BACKFILL_PLAN_STOPS=1 npx tsx src/scripts/backfillPlanStops.ts
+ * This script does not take a backup. Take one first, yourself, against the
+ * database you mean to update. Do not point DATABASE_URL at Render.
+ *
+ * From .augment/bytspot-api:
+ *
+ *   1. Confirm the host is not render.com, then copy the table:
+ *        psql "$DATABASE_URL" -c 'CREATE TABLE plan_items_backup_YYYYMMDD AS TABLE plan_items;'
+ *      Stop if that does not print CREATE TABLE.
+ *   2. Count the writes without performing them:
+ *        BYTSPOT_BACKFILL_PLAN_STOPS=1 npx tsx src/scripts/backfillPlanStops.ts --dry-run
+ *   3. Apply the same fill. NODE_ENV must not be production, and RENDER must
+ *      be unset:
+ *        BYTSPOT_BACKFILL_PLAN_STOPS=1 npx tsx src/scripts/backfillPlanStops.ts
+ *
+ * To put the two columns back, before any later edit to those rows:
+ *
+ *   UPDATE plan_items AS live
+ *   SET venue_id = backup.venue_id, arrives_at = backup.arrives_at
+ *   FROM plan_items_backup_YYYYMMDD AS backup
+ *   WHERE live.id = backup.id;
  */
 export {};
 

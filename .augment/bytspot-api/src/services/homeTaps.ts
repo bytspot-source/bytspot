@@ -2,7 +2,7 @@ import { db } from '../lib/db';
 import { captureError } from '../lib/observability';
 
 /** The Home screen's blocks, as the app names them. The table refuses anything else. */
-export const HOME_BLOCKS = ['todays_pick', 'start_here', 'near_you_now', 'weather', 'music', 'explore', 'tonight_events', 'local_services'] as const;
+export const HOME_BLOCKS = ['todays_pick', 'featured_service', 'start_here', 'near_you_now', 'weather', 'music', 'explore', 'pick_your_pace', 'tonight_events', 'local_services'] as const;
 export type HomeBlock = (typeof HOME_BLOCKS)[number];
 
 /** Counts one tap on a Home block. No user, device or target is stored; a failure never reaches the app. */

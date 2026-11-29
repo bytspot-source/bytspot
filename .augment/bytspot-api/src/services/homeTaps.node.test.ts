@@ -15,7 +15,10 @@ test('a Home tap stores the block only, and anyone may send one', async () => {
   homeTap.create = async (args: unknown) => { rows.push(args); return {}; };
   const caller = createCallerFactory(appRouter)({ user: null, clientRateLimitKey: 'home-tap-test' } as never);
   assert.deepEqual(await caller.home.tap({ block: 'near_you_now' }), { ok: true });
-  assert.deepEqual(rows, [{ data: { block: 'near_you_now' } }]);
+  assert.deepEqual(rows[0], { data: { block: 'near_you_now' } });
+  assert.deepEqual(await caller.home.tap({ block: 'featured_service' }), { ok: true });
+  assert.deepEqual(await caller.home.tap({ block: 'pick_your_pace' }), { ok: true });
+  assert.deepEqual(rows.slice(1), [{ data: { block: 'featured_service' } }, { data: { block: 'pick_your_pace' } }]);
   await assert.rejects(() => caller.home.tap({ block: 'what_are_you_feeling' } as never), { code: 'BAD_REQUEST' });
   await assert.rejects(() => caller.home.tap({ block: 'start_here', userId: 'u1' } as never), { code: 'BAD_REQUEST' });
 });
@@ -29,6 +32,6 @@ test('counts list every block, zero when untapped', async () => {
   const counts = await homeTapCounts(new Date('2026-11-23'), new Date('2026-11-30'));
   assert.equal(counts.start_here, 7);
   assert.equal(counts.near_you_now, 0);
-  assert.equal(Object.keys(counts).length, 8);
+  assert.equal(Object.keys(counts).length, 10);
   assert.equal('retired_block' in counts, false);
 });

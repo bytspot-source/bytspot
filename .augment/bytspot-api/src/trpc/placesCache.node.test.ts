@@ -289,6 +289,16 @@ test('Open status says when a place closes or opens, and unknown when Google lis
   assert.equal(openStatusFrom('p4', { currentOpeningHours: { openNow: true, nextCloseTime: 'soon' } }).closesAt, null);
 });
 
+test('A card takes the first valid photo, Google price as $ signs and a rating in range', async () => {
+  const { cardFactsFrom } = await import('./placesRouter');
+  assert.deepEqual(
+    cardFactsFrom({ photos: [{ name: '../bad' }, { name: 'places/abc/photos/xyz' }], priceLevel: 'PRICE_LEVEL_MODERATE', rating: 4.6 }),
+    { photoName: 'places/abc/photos/xyz', price: '$$', rating: 4.6 },
+  );
+  assert.deepEqual(cardFactsFrom({ priceLevel: 'PRICE_LEVEL_FREE', rating: 9 }), { photoName: null, price: null, rating: null });
+  assert.deepEqual(cardFactsFrom({}), { photoName: null, price: null, rating: null });
+});
+
 test('Open status asks Google once per place and is unknown when Google fails', async () => {
   const originalKey = config.googlePlacesApiKey;
   const originalFetch = globalThis.fetch;

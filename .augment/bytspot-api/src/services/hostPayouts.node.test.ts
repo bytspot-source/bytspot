@@ -23,7 +23,7 @@ beforeEach(() => {
   stub(db.user, 'findFirst', async () => ({ email: 'host@example.test' }));
 });
 
-const stripe = (retrieve: () => Promise<unknown>) => ({ v2: { core: {
+const stripe = (retrieve: (account: string) => Promise<unknown>) => ({ v2: { core: {
   accounts: {
     retrieve,
     create: async () => ({ id: 'acct_new' }),

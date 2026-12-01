@@ -30,10 +30,34 @@ export function hostPayoutView(account: Pick<HostPayoutAccount, 'status' | 'last
   };
 }
 
-/** The host's Express account, created on first use. */
+/**
+ * Stripe's refusal when an account id belongs to another platform or to an
+ * account Stripe has dropped. Accounts made before Accounts v2 come back like
+ * this, and no link can be minted for them.
+ */
+export function accountNotOnPlatform(error: unknown): boolean {
+  const message = error instanceof Error ? error.message : '';
+  return message.includes('not connected to your platform') || message.includes('does not exist');
+}
+
+/**
+ * The host's Express account, created on first use.
+ *
+ * A stored account Stripe no longer recognises is removed first, so the host
+ * gets a fresh one instead of a button that fails forever. Nothing was ever
+ * paid to such an account: it never finished setup.
+ */
 export async function ensureHostAccount(userId: string, stripe: Stripe): Promise<string> {
   const existing = await db.hostPayoutAccount.findUnique({ where: { userId }, select: { stripeAccountId: true } });
-  if (existing) return existing.stripeAccountId;
+  if (existing) {
+    try {
+      await stripe.v2.core.accounts.retrieve(existing.stripeAccountId, { include: ['configuration.recipient'] });
+      return existing.stripeAccountId;
+    } catch (error) {
+      if (!accountNotOnPlatform(error)) throw error;
+      await db.hostPayoutAccount.deleteMany({ where: { userId, stripeAccountId: existing.stripeAccountId } });
+    }
+  }
   const user = await db.user.findFirst({ where: { id: userId, deletedAt: null }, select: { email: true } });
   if (!user) throw new Error('Host account not found.');
 
@@ -46,7 +70,8 @@ export async function ensureHostAccount(userId: string, stripe: Stripe): Promise
   const row = await db.hostPayoutAccount.upsert({
     where: { userId },
     create: { userId, stripeAccountId: account.id, status: 'pending' },
-    update: {},
+    // A row recreated after a stale account was removed keeps the new account.
+    update: { stripeAccountId: account.id, status: 'pending', last4: null, detail: null },
     select: { stripeAccountId: true },
   });
   return row.stripeAccountId;

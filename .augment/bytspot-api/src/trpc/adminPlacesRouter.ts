@@ -149,6 +149,27 @@ export async function loadPitchNumbers(venues: { id: string; googlePlaceId: stri
   });
 }
 
+/** Why a listed place cannot be removed outright, in words an admin reads; empty when it can. */
+export function placeRemovalBlockers(venue: {
+  controlledAt: Date | null; menuLocation: { id: string } | null;
+  _count: { checkIns: number; reviews: number; savedBy: number; planItems: number; bookingTaps: number; arrivalParties: number; mobilityQuotes: number; mapReports: number };
+}): string[] {
+  const c = venue._count;
+  const plural = (n: number, one: string) => `${n} ${one}${n === 1 ? '' : 's'}`;
+  return [
+    venue.controlledAt ? 'It is a Bytspot-controlled business.' : null,
+    venue.menuLocation ? 'A business location is linked to it.' : null,
+    c.checkIns ? `${plural(c.checkIns, 'check-in')}.` : null,
+    c.reviews ? `${plural(c.reviews, 'review')}.` : null,
+    c.savedBy ? `Saved by ${plural(c.savedBy, 'guest')}.` : null,
+    c.planItems ? `In ${plural(c.planItems, 'plan')}.` : null,
+    c.bookingTaps ? `${plural(c.bookingTaps, 'booking tap')}.` : null,
+    c.arrivalParties ? `${c.arrivalParties} ${c.arrivalParties === 1 ? 'party meets' : 'parties meet'} here.` : null,
+    c.mobilityQuotes ? `${plural(c.mobilityQuotes, 'ride quote')}.` : null,
+    c.mapReports ? `${plural(c.mapReports, 'map report')}.` : null,
+  ].filter((line): line is string => line !== null);
+}
+
 /** venues.list caches for 30 seconds; a change an admin just made should show now. */
 async function forgetVenueLists(): Promise<void> {
   const redis = getRedis();
@@ -555,6 +576,82 @@ export const adminPlacesRouter = router({
       });
       await Promise.all([refreshTableBookingLinks(), forgetVenueLists()]);
       return { placeId };
+    }),
+
+  /**
+   * Corrects a listed place's name or address. A new address is geocoded and
+   * moves the place's pin; an online business keeps no pin.
+   */
+  updateDetails: protectedProcedure
+    .use(rateLimitMiddleware({ windowMs: 60_000, max: 30, label: 'admin-places-update' }))
+    .input(z.object({
+      venueId: z.string().min(1).max(64),
+      name: z.string().trim().min(2).max(120),
+      address: z.string().trim().min(5).max(300),
+    }))
+    .mutation(async ({ ctx, input }) => {
+      const group = assertBytspotAdmin(ctx.user);
+      const venue = await db.venue.findFirst({
+        where: { id: input.venueId, listedAt: { not: null } },
+        select: { id: true, name: true, address: true, onlineOnly: true },
+      });
+      if (!venue) throw new TRPCError({ code: 'NOT_FOUND', message: 'That place is not listed.' });
+      const data: Prisma.VenueUpdateInput = { name: input.name };
+      let point: { lat: number; lng: number } | null = null;
+      const moved = input.address !== venue.address;
+      if (moved) {
+        const found = await manualPlaceGeocoder.geocode(input.address);
+        if (!found.ok) throw new TRPCError({ code: 'SERVICE_UNAVAILABLE', message: 'Could not check the address right now. Try again in a minute.' });
+        const spot = found.candidates[0];
+        if (!spot) throw new TRPCError({ code: 'BAD_REQUEST', message: 'Google could not find that address. Check the street, city and ZIP.' });
+        data.address = input.address;
+        data.lat = spot.lat;
+        data.lng = spot.lng;
+        point = { lat: spot.lat, lng: spot.lng };
+      }
+      await db.venue.update({ where: { id: venue.id }, data });
+      if (point && !venue.onlineOnly) {
+        try {
+          await db.$executeRawUnsafe('UPDATE "venues" SET "location" = ST_SetSRID(ST_MakePoint($1, $2), 4326) WHERE id = $3', point.lng, point.lat, venue.id);
+        } catch { /* PostGIS optional */ }
+      }
+      auditAdminAction({
+        actorId: ctx.user.userId, actorEmail: ctx.user.email, group, action: 'admin.places.updateDetails',
+        detail: { venueId: venue.id, renamed: input.name !== venue.name, moved },
+      });
+      await Promise.all([refreshTableBookingLinks(), forgetVenueLists()]);
+      return { venueId: venue.id, name: input.name, address: moved ? input.address : venue.address };
+    }),
+
+  /**
+   * Removes a listed place added by mistake. Only a place no guest has used and
+   * no business runs can go; anything else is hidden instead, so its history stays.
+   */
+  remove: protectedProcedure
+    .use(rateLimitMiddleware({ windowMs: 60_000, max: 20, label: 'admin-places-remove' }))
+    .input(z.object({ venueId: z.string().min(1).max(64), confirmName: z.string().max(200) }))
+    .mutation(async ({ ctx, input }) => {
+      const group = assertBytspotAdmin(ctx.user);
+      const venue = await db.venue.findFirst({
+        where: { id: input.venueId, listedAt: { not: null } },
+        select: {
+          id: true, name: true, controlledAt: true, menuLocation: { select: { id: true } },
+          _count: { select: { checkIns: true, reviews: true, savedBy: true, planItems: true, bookingTaps: true, arrivalParties: true, mobilityQuotes: true, mapReports: true } },
+        },
+      });
+      if (!venue) throw new TRPCError({ code: 'NOT_FOUND', message: 'That place is not listed.' });
+      if (input.confirmName.trim().toLowerCase() !== venue.name.trim().toLowerCase()) {
+        throw new TRPCError({ code: 'BAD_REQUEST', message: 'Type the place name exactly to remove it.' });
+      }
+      const blockers = placeRemovalBlockers(venue);
+      if (blockers.length > 0) return { deleted: false as const, blockers };
+      await db.venue.delete({ where: { id: venue.id } });
+      auditAdminAction({
+        actorId: ctx.user.userId, actorEmail: ctx.user.email, group, action: 'admin.places.remove',
+        detail: { venueId: venue.id, name: venue.name },
+      });
+      await Promise.all([refreshTableBookingLinks(), forgetVenueLists()]);
+      return { deleted: true as const, blockers: [] as string[] };
     }),
 
   /** Hides a listed place from guests, or shows it again. Its numbers are kept. */

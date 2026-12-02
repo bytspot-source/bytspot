@@ -5,7 +5,7 @@ import { config } from '../config';
 import { db } from '../lib/db';
 import { createCallerFactory, resetLocalRateLimitForTests } from '../trpc/trpc';
 import { appRouter } from '../trpc/router';
-import { categoryForPlaceType, LISTED_CATEGORIES, LISTED_CATEGORY_RAILS, manualPlaceGeocoder, pitchNumbersFor } from '../trpc/adminPlacesRouter';
+import { categoryForPlaceType, LISTED_CATEGORIES, LISTED_CATEGORY_RAILS, manualPlaceGeocoder, pitchNumbersFor, placeRemovalBlockers } from '../trpc/adminPlacesRouter';
 import { discoveryRail } from './discoveryTaxonomy';
 import { vendorConsoleOrigin } from '../trpc/adminVendorsRouter';
 import { tableBookingLinkFor } from './tableBookingLinks';
@@ -467,6 +467,71 @@ test('a place Google cannot find is listed by hand with the note, the admin and 
       await adminCaller().admin.places.saveManual({ ...manualPlace, name: 'Walk-in Shop', online: false, address: '1 Peachtree St, Atlanta, GA' });
       assert.equal(seen.data.onlineOnly, false);
       assert.equal(seen.data.address, '1 Peachtree St, Atlanta, GA');
+      assert.equal(raw.length, 1);
+    } finally {
+      restores.reverse().forEach((restore) => restore());
+    }
+  });
+});
+
+const unusedCounts = { checkIns: 0, reviews: 0, savedBy: 0, planItems: 0, bookingTaps: 0, arrivalParties: 0, mobilityQuotes: 0, mapReports: 0 };
+
+test('a place added by mistake is removed only when nobody has used it and the name is typed', async () => {
+  await withAdmin(async () => {
+    let row: any = { id: 'ven_airbnb', name: 'Airbnb.com /p /DesignedByDom - Over 425 Reviews', controlledAt: null, menuLocation: null, _count: { ...unusedCounts } };
+    const deleted: string[] = [];
+    const restores = [
+      stub(db.venue, 'findFirst', async () => row),
+      stub(db.venue, 'delete', async ({ where }: any) => { deleted.push(where.id); return { id: where.id }; }),
+      stub(db.venue, 'findMany', async () => []),
+    ];
+    try {
+      await assert.rejects(() => guestCaller().admin.places.remove({ venueId: 'ven_airbnb', confirmName: row.name }), { code: 'FORBIDDEN' });
+      await assert.rejects(() => adminCaller().admin.places.remove({ venueId: 'ven_airbnb', confirmName: 'Airbnb' }), { code: 'BAD_REQUEST' });
+      assert.deepEqual(deleted, []);
+      const done = await adminCaller().admin.places.remove({ venueId: 'ven_airbnb', confirmName: ' airbnb.com /p /designedbydom - over 425 reviews ' });
+      assert.equal(done.deleted, true);
+      assert.deepEqual(deleted, ['ven_airbnb']);
+
+      row = { ...row, _count: { ...unusedCounts, checkIns: 2 } };
+      const kept = await adminCaller().admin.places.remove({ venueId: 'ven_airbnb', confirmName: row.name });
+      assert.equal(kept.deleted, false);
+      assert.deepEqual(kept.blockers, ['2 check-ins.']);
+      assert.deepEqual(deleted, ['ven_airbnb'], 'a place guests used is never deleted');
+    } finally {
+      restores.reverse().forEach((restore) => restore());
+    }
+  });
+});
+
+test('removal names every reason a place must be hidden instead', () => {
+  assert.deepEqual(placeRemovalBlockers({ controlledAt: null, menuLocation: null, _count: unusedCounts }), []);
+  assert.deepEqual(placeRemovalBlockers({
+    controlledAt: new Date(), menuLocation: { id: 'loc' },
+    _count: { ...unusedCounts, reviews: 1, savedBy: 3, planItems: 1, arrivalParties: 2 },
+  }), ['It is a Bytspot-controlled business.', 'A business location is linked to it.', '1 review.', 'Saved by 3 guests.', 'In 1 plan.', '2 parties meet here.']);
+});
+
+test('an admin corrects a name, and a new address moves the pin', async () => {
+  await withAdmin(async () => {
+    const updates: any[] = [];
+    const raw: unknown[] = [];
+    let geocoded = 0;
+    const restores = [
+      stub(db.venue, 'findFirst', async () => ({ id: 'ven_dom', name: 'Airbnb.com /p /DesignedByDom', address: 'Atlanta, GA 30317, USA', onlineOnly: false })),
+      stub(db.venue, 'update', async ({ data }: any) => { updates.push(data); return { id: 'ven_dom' }; }),
+      stub(db.venue, 'findMany', async () => []),
+      stub(db, '$executeRawUnsafe', async (...args: unknown[]) => { raw.push(args); return 1; }),
+      stub(manualPlaceGeocoder, 'geocode', async () => { geocoded++; return { ok: true, candidates: [{ formatted: 'Kirkwood, Atlanta, GA 30317, USA', lat: 33.752, lng: -84.32, precision: 'approximate' }] }; }),
+    ];
+    try {
+      await assert.rejects(() => guestCaller().admin.places.updateDetails({ venueId: 'ven_dom', name: 'Designed by Dom', address: 'Atlanta, GA 30317, USA' }), { code: 'FORBIDDEN' });
+      await adminCaller().admin.places.updateDetails({ venueId: 'ven_dom', name: 'Designed by Dom', address: 'Atlanta, GA 30317, USA' });
+      assert.deepEqual(updates[0], { name: 'Designed by Dom' });
+      assert.equal(geocoded, 0, 'an unchanged address is not looked up again');
+      await adminCaller().admin.places.updateDetails({ venueId: 'ven_dom', name: 'Designed by Dom', address: 'Kirkwood, Atlanta, GA 30317' });
+      assert.equal(updates[1].address, 'Kirkwood, Atlanta, GA 30317');
+      assert.equal(updates[1].lat, 33.752);
       assert.equal(raw.length, 1);
     } finally {
       restores.reverse().forEach((restore) => restore());

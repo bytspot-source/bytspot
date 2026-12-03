@@ -445,6 +445,7 @@ test('a place Google cannot find is listed by hand with the note, the admin and 
       stub(db.venue, 'findFirst', async () => null),
       stub(db.venue, 'create', async ({ data }: any) => { seen.data = data; return { id: 'ven_buzz' }; }),
       stub(db, '$executeRawUnsafe', async (...args: unknown[]) => { raw.push(args); return 1; }),
+      stub(db.venue, 'findMany', async () => []),
     ];
     try {
       await assert.rejects(() => adminCaller().admin.places.saveManual({ ...manualPlace, note: 'ok' }), { code: 'BAD_REQUEST' });
@@ -463,6 +464,15 @@ test('a place Google cannot find is listed by hand with the note, the admin and 
       assert.equal(seen.data.discoverable, true);
       assert.equal(seen.data.lat, 33.9959);
       assert.equal(raw.length, 0, 'an online business gets no PostGIS point, so venues.nearby never returns it');
+
+      assert.equal(seen.data.bookingProvider, null, 'no booking link unless one is given');
+
+      await assert.rejects(() => adminCaller().admin.places.saveManual({ ...manualPlace, provider: 'airbnb' }), { code: 'BAD_REQUEST' });
+      await assert.rejects(() => adminCaller().admin.places.saveManual({ ...manualPlace, provider: 'airbnb', url: 'https://evil.example/rooms/1' }), { code: 'BAD_REQUEST' });
+      await adminCaller().admin.places.saveManual({ ...manualPlace, name: 'Designed by Dom', provider: 'airbnb', url: 'https://www.airbnb.com/rooms/12345?check_in=2026-12-24&utm_source=x' });
+      assert.equal(seen.data.bookingProvider, 'airbnb');
+      assert.equal(seen.data.bookingUrl, 'https://www.airbnb.com/rooms/12345', 'dates and trackers are dropped');
+      assert.ok(seen.data.bookingCheckedAt instanceof Date);
 
       await adminCaller().admin.places.saveManual({ ...manualPlace, name: 'Walk-in Shop', online: false, address: '1 Peachtree St, Atlanta, GA' });
       assert.equal(seen.data.onlineOnly, false);

@@ -199,6 +199,9 @@ export const manualPlaceInput = z.object({
   online: z.boolean(),
   note: z.string().trim().min(VERIFICATION_NOTE_MIN, { message: 'Say what you checked.' }).max(VERIFICATION_NOTE_MAX),
   verified: z.literal(true, { message: 'Confirm you verified this business.' }),
+  /** A booking site for a stay or business Google has no listing for, such as an Airbnb. */
+  provider: z.enum(TABLE_BOOKING_PROVIDERS as [string, ...string[]]).nullable().optional(),
+  url: z.string().trim().min(1).max(BOOKING_URL_PASTE_MAX).nullable().optional(),
 });
 
 export const adminPlacesRouter = router({
@@ -384,6 +387,13 @@ export const adminPlacesRouter = router({
     .input(manualPlaceInput)
     .mutation(async ({ ctx, input }) => {
       const group = assertBytspotAdmin(ctx.user);
+      const provider = input.provider ?? null;
+      const bookingUrl = provider && input.url ? cleanBookingUrl(provider, input.url) : null;
+      if (Boolean(provider) !== Boolean(bookingUrl)) {
+        throw new TRPCError({ code: 'BAD_REQUEST', message: provider ? 'Paste the booking link.' : 'Pick a booking provider.' });
+      }
+      const linkProblem = provider && bookingUrl ? tableBookingUrlError(provider, bookingUrl) : null;
+      if (linkProblem) throw new TRPCError({ code: 'BAD_REQUEST', message: linkProblem });
       const found = await manualPlaceGeocoder.geocode(input.address);
       if (!found.ok) throw new TRPCError({ code: 'SERVICE_UNAVAILABLE', message: 'Could not check the address right now. Try again in a minute.' });
       const spot = found.candidates[0];
@@ -405,6 +415,7 @@ export const adminPlacesRouter = router({
               onlineOnly: input.online, website: input.website,
               verificationNote: input.note, verifiedAt: now, verifiedByUserId: ctx.user.userId,
               listedAt: now, listedByUserId: ctx.user.userId,
+              bookingProvider: provider, bookingUrl, bookingCheckedAt: provider ? now : null,
             },
             select: { id: true },
           });
@@ -421,9 +432,9 @@ export const adminPlacesRouter = router({
       }
       auditAdminAction({
         actorId: ctx.user.userId, actorEmail: ctx.user.email, group, action: 'admin.places.saveManual',
-        detail: { venueId: venue.id, online: input.online },
+        detail: { venueId: venue.id, online: input.online, provider: provider ?? 'none' },
       });
-      await forgetVenueLists();
+      await Promise.all([refreshTableBookingLinks(), forgetVenueLists()]);
       return { venueId: venue.id };
     }),
 

@@ -15,6 +15,7 @@
     "emails:case-collisions": "tsx scripts/list-email-case-collisions.ts",
     "seed:demand": "tsx src/scripts/seedDemandFixture.ts",
     "places:find": "tsx src/scripts/findPlaceIds.ts",
+    "places:import": "tsx src/scripts/importPlaces.ts",
     "test": "tsx --test src/**/*.node.test.ts",
     "audit:gate": "node scripts/audit-gate.mjs",
     "typecheck": "tsc --noEmit && tsc -p tsconfig.test.json --noEmit",

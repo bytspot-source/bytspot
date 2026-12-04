@@ -568,3 +568,59 @@ test('a hand listing is refused when the address does not exist or the name is a
     }
   });
 });
+
+test('the bot saves only a single clear match and files it under the right pill', async () => {
+  const { placeBotDecide } = await import('./placeBot');
+  const entry = { name: 'Sunrise Caribbean Fish', address: '1234 Memorial Dr, Atlanta, GA' };
+  const one = { placeId: 'ChIJ_sun', name: 'Sunrise Caribbean Fish & Grocery', address: '1234 Memorial Dr SE, Atlanta, GA', primaryType: 'market', listed: false };
+  const saved = placeBotDecide(entry, [one]);
+  assert.equal(saved.status, 'save');
+  if (saved.status === 'save') assert.equal(saved.category, 'market', 'a grocery files under Eat & drink');
+
+  assert.deepEqual(placeBotDecide(entry, []), { status: 'skip', reason: 'no-match' });
+  assert.deepEqual(placeBotDecide(entry, [{ ...one, name: 'Sunrise Bakery', address: '50 Other St' }]), { status: 'skip', reason: 'no-match' }, 'a different place is not a match');
+  assert.deepEqual(placeBotDecide(entry, [{ ...one, address: '99 Memorial Dr' }]), { status: 'skip', reason: 'no-match' }, 'a different street number is not a match');
+  assert.deepEqual(placeBotDecide(entry, [one, { ...one, placeId: 'ChIJ_sun2' }]), { status: 'skip', reason: 'ambiguous' });
+  assert.deepEqual(placeBotDecide(entry, [{ ...one, listed: true }]), { status: 'skip', reason: 'already-listed' });
+  assert.deepEqual(placeBotDecide({ name: 'Bar', address: '1 Main St' }, [one]), { status: 'skip', reason: 'no-match' }, 'a generic name is never guessed');
+});
+
+test('importing a list saves the clear match and reports the rest', async () => {
+  await withAdmin(async () => {
+    const created: any[] = [];
+    const restores = [
+      stub(config, 'googlePlacesApiKey', 'test-key'),
+      stub(globalThis, 'fetch', async (url: any, init: any) => {
+        // A search returns candidates; the per-place lookup confirms the one match.
+        if (!init?.body) return new Response(JSON.stringify({ id: 'ChIJ_clear', displayName: { text: 'Clear Grill' }, formattedAddress: '10 Peachtree St NE, Atlanta, GA', location: { latitude: 33.78, longitude: -84.38 }, primaryType: 'bar' }), { status: 200 });
+        const query = JSON.parse(init.body).textQuery as string;
+        const places = query.startsWith('Clear Grill')
+          ? [{ id: 'ChIJ_clear', displayName: { text: 'Clear Grill' }, formattedAddress: '10 Peachtree St NE, Atlanta, GA', location: { latitude: 33.78, longitude: -84.38 }, primaryType: 'bar' }]
+          : [{ id: 'ChIJ_a', displayName: { text: 'Murky Place' }, formattedAddress: '5 Nowhere Rd', location: { latitude: 33.7, longitude: -84.3 }, primaryType: 'restaurant' },
+             { id: 'ChIJ_b', displayName: { text: 'Murky Place' }, formattedAddress: '5 Nowhere Rd', location: { latitude: 33.7, longitude: -84.3 }, primaryType: 'restaurant' }];
+        return new Response(JSON.stringify({ places }), { status: 200 });
+      }),
+      stub(db.venue, 'findMany', async () => []),
+      stub(db.venue, 'findUnique', async () => null),
+      stub(db.venue, 'create', async ({ data }: any) => { created.push(data); return { id: 'ven_imp', listedAt: data.listedAt }; }),
+      stub(db.venue, 'update', async () => ({ id: 'ven_imp' })),
+      stub(db, '$executeRawUnsafe', async () => 1),
+    ];
+    try {
+      const report = await adminCaller().admin.places.importBatch({ entries: [
+        { name: 'Clear Grill', address: '10 Peachtree St NE, Atlanta' },
+        { name: 'Murky Place', address: '5 Nowhere Rd, Atlanta' },
+        { name: 'Bad Link', address: '10 Peachtree St NE, Atlanta', provider: 'eventbrite', url: 'https://not-eventbrite.example/e/x' },
+      ] });
+      assert.equal(report.saved, 1);
+      assert.equal(created.length, 1);
+      assert.equal(created[0].googlePlaceId, 'ChIJ_clear');
+      assert.equal(created[0].category, 'bar', 'filed under Nightlife from Google type');
+      assert.equal(created[0].discoverable, true);
+      const skipped = report.results.filter((r: any) => r.outcome === 'skipped').map((r: any) => r.detail);
+      assert.deepEqual(skipped.sort(), ['ambiguous', 'That link is not on eventbrite.com.'].sort());
+    } finally {
+      restores.reverse().forEach((restore) => restore());
+    }
+  });
+});

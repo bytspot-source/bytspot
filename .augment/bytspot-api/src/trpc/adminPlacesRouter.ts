@@ -24,6 +24,7 @@ import {
 } from '../services/tableBookingLinks';
 import { resolvePlaceCore, textSearchCore } from './placesRouter';
 import { placeVenueSlug } from './partyRouter';
+import { placeBotDecide, type PlaceBotCandidate, type PlaceBotEntry } from '../services/placeBot';
 import { geocode } from '../vendor/geocode';
 import { venueControl } from '../services/venueControl';
 import { linkMenuVenue, MenuEvidenceError } from '../services/menuEvidence';
@@ -729,4 +730,83 @@ export const adminPlacesRouter = router({
       await forgetVenueLists();
       return resolveVenueCapacity({ capacity: input.capacity, category: venue.category });
     }),
+  /**
+   * Lists many places from a spreadsheet in one pass. Each row is matched to
+   * Google and saved only when exactly one result is the same place; anything
+   * unclear is skipped and reported for a person to check. Nothing is guessed.
+   */
+  importBatch: protectedProcedure
+    .use(rateLimitMiddleware({ windowMs: 60_000, max: 10, label: 'admin-places-import' }))
+    .input(z.object({
+      entries: z.array(z.object({
+        name: z.string().trim().min(2).max(120),
+        address: z.string().trim().min(5).max(300),
+        provider: z.enum(TABLE_BOOKING_PROVIDERS as [string, ...string[]]).nullable().optional(),
+        url: z.string().trim().min(1).max(BOOKING_URL_PASTE_MAX).nullable().optional(),
+      })).min(1).max(25),
+      /** Match and report only; save nothing. */
+      dryRun: z.boolean().optional(),
+    }))
+    .mutation(async ({ ctx, input }) => {
+      const group = assertBytspotAdmin(ctx.user);
+      auditAdminAction({ actorId: ctx.user.userId, actorEmail: ctx.user.email, group, action: 'admin.places.importBatch', detail: { rows: input.entries.length } });
+      const results: { name: string; outcome: string; detail?: string }[] = [];
+      let saved = 0;
+      for (const entry of input.entries) {
+        const provider = entry.provider ?? null;
+        const url = provider && entry.url ? cleanBookingUrl(provider, entry.url) : null;
+        if (Boolean(provider) !== Boolean(url)) {
+          results.push({ name: entry.name, outcome: 'skipped', detail: provider ? 'missing booking link' : 'missing booking provider' });
+          continue;
+        }
+        const linkProblem = provider && url ? tableBookingUrlError(provider, url) : null;
+        if (linkProblem) { results.push({ name: entry.name, outcome: 'skipped', detail: linkProblem }); continue; }
+
+        const found = await textSearchCore(`${entry.name} ${entry.address}`, 5);
+        if (found.source === 'unavailable') throw new TRPCError({ code: 'SERVICE_UNAVAILABLE', message: 'Google search is unavailable. Try again in a minute.' });
+        const placeIds = found.places.map((p) => p.placeId).filter(Boolean);
+        const existing = await db.venue.findMany({
+          where: { googlePlaceId: { in: placeIds } },
+          select: { googlePlaceId: true, listedAt: true, discoverable: true },
+        });
+        const listed = new Set(existing.filter((v) => v.listedAt && v.discoverable).map((v) => v.googlePlaceId));
+        const candidates: PlaceBotCandidate[] = found.places.map((p) => ({
+          placeId: p.placeId, name: p.name, address: p.address, primaryType: p.primaryType, listed: listed.has(p.placeId),
+        }));
+        const decision = placeBotDecide(entry as PlaceBotEntry, candidates);
+        if (decision.status === 'skip') { results.push({ name: entry.name, outcome: 'skipped', detail: decision.reason }); continue; }
+        if (input.dryRun) { results.push({ name: entry.name, outcome: 'matched', detail: decision.matchedName }); continue; }
+
+        const now = new Date();
+        const listing = {
+          discoverable: true, category: decision.category,
+          bookingProvider: provider, bookingUrl: url, bookingCheckedAt: provider ? now : null,
+        };
+        let venue = await db.venue.findUnique({ where: { googlePlaceId: decision.placeId }, select: { id: true, listedAt: true } });
+        if (!venue) {
+          const place = await resolvePlaceCore(decision.placeId);
+          if (!place || !place.name || (place.lat === 0 && place.lng === 0)) { results.push({ name: entry.name, outcome: 'skipped', detail: 'google-lookup-failed' }); continue; }
+          for (let attempt = 0; !venue && attempt < 2; attempt++) {
+            const slug = attempt === 0 ? placeVenueSlug(place.name, place.placeId) : `${placeVenueSlug(place.name, place.placeId)}-${randomBytes(3).toString('hex')}`;
+            try {
+              venue = await db.venue.create({
+                data: { name: place.name, slug, googlePlaceId: place.placeId, address: place.address || place.name, lat: place.lat, lng: place.lng, ...listing, listedAt: now, listedByUserId: ctx.user.userId },
+                select: { id: true, listedAt: true },
+              });
+              try { await db.$executeRawUnsafe('UPDATE "venues" SET "location" = ST_SetSRID(ST_MakePoint($1, $2), 4326) WHERE id = $3', place.lng, place.lat, venue.id); } catch { /* PostGIS optional */ }
+            } catch (err) {
+              if (!(err instanceof Prisma.PrismaClientKnownRequestError && err.code === 'P2002')) throw err;
+              venue = await db.venue.findUnique({ where: { googlePlaceId: place.placeId }, select: { id: true, listedAt: true } });
+            }
+          }
+          if (!venue) { results.push({ name: entry.name, outcome: 'skipped', detail: 'could-not-save' }); continue; }
+        }
+        await db.venue.update({ where: { id: venue.id }, data: { ...listing, ...(venue.listedAt ? {} : { listedAt: now, listedByUserId: ctx.user.userId }) } });
+        saved++;
+        results.push({ name: entry.name, outcome: 'saved', detail: decision.matchedName });
+      }
+      if (saved > 0) await Promise.all([refreshTableBookingLinks(), forgetVenueLists()]);
+      return { saved, results };
+    }),
+
 });

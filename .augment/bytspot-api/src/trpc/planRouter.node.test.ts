@@ -203,6 +203,37 @@ test('A participant answers only for themselves, and the creator owns the Plan a
 
 // ─── Lifecycle ────────────────────────────────────────────────────────────────
 
+test('a new Plan stores a named size, or the host alone when no size was named', async () => {
+  let seeded: any = null;
+  plan.create = async ({ data }: any) => { seeded = data; return { id: 'plan-1' }; };
+  await caller().plans.create({
+    idempotencyKey, title: 'Friday Night', intent: 'Go out', partySize: 5, needs: ['dining'],
+  });
+  assert.equal(seeded.partySize, 5);
+  assert.equal(seeded.headcount, 5);
+  plan.findUnique = async () => null;
+  await caller().plans.create({
+    idempotencyKey: '00000000-0000-4000-8000-000000000011', title: 'Friday Night', intent: 'Go out',
+  });
+  assert.equal(seeded.partySize, null);
+  assert.equal(seeded.headcount, 1);
+});
+
+test('accepting stores who is going plus the host, and a named size still wins', async () => {
+  let written: any = null;
+  plan.update = async ({ data }: any) => { written = data; return { id: 'plan-1' }; };
+  plan.findUnique = async () => planFixture({
+    partySize: null,
+    participants: [creatorSeat, { ...guestSeat, status: 'invited' }],
+  });
+  await guest().plans.respond({ planId: 'plan-1', response: 'accepted' });
+  assert.equal(written.headcount, 2);
+
+  plan.findUnique = async () => planFixture({ partySize: 6, participants: [creatorSeat, guestSeat] });
+  await guest().plans.respond({ planId: 'plan-1', response: 'accepted' });
+  assert.equal(written.headcount, 6);
+});
+
 test('Create is idempotent and seats the creator as already going', async () => {
   let seeded: any = null;
   plan.create = async ({ data }: any) => { seeded = data; return { id: 'plan-1' }; };

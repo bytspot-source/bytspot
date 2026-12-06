@@ -16,11 +16,12 @@ import { boundingBoxWhere } from '../services/geoBox';
 import { legsForPlan, sequenceForAppend, type PlanLegSource } from '../services/planLegs';
 import { stampForPlanItem } from '../services/planStops';
 import { planFeasibility } from '../services/planFeasibility';
-import { buildItinerary, type ItineraryStopInput, type TimeSource } from '../services/itinerary';
+import { buildItinerary, openAt, type ItineraryStopInput, type TimeSource } from '../services/itinerary';
+import { providerForUrl, stopBooking } from '../services/bookingProviders';
 import { areaTimeZone } from '../services/areaTimeZone';
 import { ensureTableBookingLinks, tableBookingLinkFor } from '../services/tableBookingLinks';
 import { protectedProcedure, rateLimitMiddleware, router } from './trpc';
-import { resolvePlaceHours, resolvePlaceLocation } from './placesRouter';
+import { resolveCardFacts, resolvePlaceContact, resolvePlaceHours, resolvePlaceLocation } from './placesRouter';
 import { partyMediaUrl } from './partyRouter';
 import { dispatchPlanChanged, dispatchPlanDecided, dispatchPlanInvited, dispatchPlanItemAdded, dispatchPlanJoined, type PlanChange } from '../services/planAlerts';
 import { filteredText } from '../lib/contentFilter';
@@ -204,6 +205,16 @@ export function usePlaceHoursResolverForTest(resolver: typeof resolvePlaceHours)
   const previous = placeHoursResolver;
   placeHoursResolver = resolver;
   return () => { placeHoursResolver = previous; };
+}
+
+let cardFactsResolver = resolveCardFacts;
+let placeContactResolver = resolvePlaceContact;
+/** Tests only: swap the Google photo/rating and website/phone lookups. Returns a restore function. */
+export function useStopDetailResolversForTest(resolvers: { cardFacts?: typeof resolveCardFacts; contact?: typeof resolvePlaceContact }): () => void {
+  const previous = { cardFacts: cardFactsResolver, contact: placeContactResolver };
+  if (resolvers.cardFacts) cardFactsResolver = resolvers.cardFacts;
+  if (resolvers.contact) placeContactResolver = resolvers.contact;
+  return () => { cardFactsResolver = previous.cardFacts; placeContactResolver = previous.contact; };
 }
 
 /**
@@ -1029,6 +1040,52 @@ export const planRouter = router({
     }),
 
   /**
+   * What a group sees about each place on the Plan: its photo, rating and
+   * price, whether it is open at the stop's time, and how to book it outside
+   * Bytspot. Separate from plans.get so a Plan opens without waiting on
+   * Google. Rooms and Bytspot offers are skipped: they have their own pages.
+   */
+  stopDetails: protectedProcedure
+    .use(rateLimitMiddleware({ windowMs: 60_000, max: 30, label: 'plan-stop-details' }))
+    .input(z.object({ planId: z.string().min(1) }))
+    .query(async ({ ctx, input }) => {
+      const now = new Date();
+      const plan = await loadPlanForParticipant(input.planId, ctx.user.userId);
+      const places = plan.items
+        .filter((item) => item.status !== 'cancelled' && item.placeId && !item.partyId && !item.offerId)
+        .slice(0, ITINERARY_MAX_HOURS_LOOKUPS);
+      if (places.length === 0) return { stops: [], timeZone: null };
+      await ensureTableBookingLinks();
+      const firstPoint = places.map((item) => itemDestination(item, now)).find(Boolean) ?? null;
+      const timeZone = await areaTimeZone(plan.latitude !== null ? { lat: plan.latitude, lng: plan.longitude } : firstPoint)
+        ?? 'America/New_York';
+      const stops = await Promise.all(places.map(async (item) => {
+        const placeId = item.placeId!.replace(/^places\//, '');
+        const [facts, hours, contact] = await Promise.all([
+          cardFactsResolver(placeId), placeHoursResolver(placeId), placeContactResolver(placeId),
+        ]);
+        const at = item.guestBookedFor ?? item.arrivesAt ?? plan.startsAt ?? null;
+        const listed = tableBookingLinkFor(placeId);
+        return {
+          itemId: item.id,
+          placeId,
+          photoUrl: facts.photoUrl,
+          rating: facts.rating,
+          price: facts.price,
+          // At the stop's own time when the Plan has one; otherwise unknown, never "now".
+          openAtStop: at ? { at: at.toISOString(), open: openAt(hours, at, timeZone) } : null,
+          booking: stopBooking({
+            listed: listed ? { provider: listed.provider, url: listed.url } : null,
+            website: contact.website,
+            phone: contact.phone,
+            plan: { at, partySize: plan.partySize ?? null, timeZone },
+          }),
+        };
+      }));
+      return { stops, timeZone };
+    }),
+
+  /**
    * Prime Path (§5): per need, the one defaulted, explained, confirmable path
    * for this Plan plus the alternates a decline auto-promotes into. Ranking is
    * per need — a nightlife room is never weighed against a coffee hold — and
@@ -1758,8 +1815,10 @@ export const planRouter = router({
       const item = plan.items.find((candidate) => candidate.id === input.itemId);
       if (!item || item.status === 'cancelled') throw new TRPCError({ code: 'NOT_FOUND', message: 'That item is not on this Plan.' });
       await ensureTableBookingLinks();
-      if (!tableBookingLinkFor(item.placeId)) {
-        throw new TRPCError({ code: 'BAD_REQUEST', message: 'Only a place booked through OpenTable or Resy can be marked booked here.' });
+      const placeId = item.placeId?.replace(/^places\//, '') ?? null;
+      const website = placeId && !tableBookingLinkFor(placeId) ? (await placeContactResolver(placeId)).website : null;
+      if (!placeId || (!tableBookingLinkFor(placeId) && !(website && providerForUrl(website)))) {
+        throw new TRPCError({ code: 'BAD_REQUEST', message: 'Only a place with a booking link can be marked booked here.' });
       }
       // A place reference has no supply time, so the arrival is whatever the
       // guest just said — including nothing, which clears a time they withdrew.

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { buildItinerary, STOP_BUFFER_MINS, type ItineraryStopInput, type OpeningPeriod, type TimeSource } from './itinerary';
+import { buildItinerary, openAt, STOP_BUFFER_MINS, type ItineraryStopInput, type OpeningPeriod, type TimeSource } from './itinerary';
 import type { PlanLeg } from './planLegs';
 
 // 2026-10-02 is a Friday. 22:00Z is 6:00 PM in Atlanta (EDT, UTC-4).
@@ -179,4 +179,14 @@ test('no suggestion when the saving is small', () => {
 
 test('an empty Plan has no timeline', () => {
   assert.equal(buildItinerary([], plan).status, 'empty');
+});
+
+test('a stop is open or closed at its own time in the place\'s zone, and unknown without hours', () => {
+  const hours = friday([17, 0], [23, 0]);
+  // 8 PM Friday in Atlanta is 01:00 Saturday UTC.
+  assert.equal(openAt(hours, new Date('2026-12-12T01:00:00Z'), 'America/New_York'), true);
+  assert.equal(openAt(hours, new Date('2026-12-12T05:00:00Z'), 'America/New_York'), false);
+  assert.equal(openAt(hours, new Date('2026-12-12T01:00:00Z'), 'America/Los_Angeles'), true, '5 PM Friday in LA');
+  assert.equal(openAt([{ open: { day: 0, hour: 0, minute: 0 } }], new Date(), 'America/New_York'), true, 'open 24 hours');
+  assert.equal(openAt(null, new Date(), 'America/New_York'), null);
 });

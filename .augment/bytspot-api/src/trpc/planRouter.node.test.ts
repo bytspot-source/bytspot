@@ -6,7 +6,7 @@ import { appRouter } from './router';
 import { Prisma } from '@prisma/client';
 import { db } from '../lib/db';
 import type { Context } from './context';
-import { PLAN_DEFAULT_LENGTH_MS, capabilityForAccessMode, capabilityForSupply, categoryForParty, isProposedPlanExpired, planClosesAt, itemDestination, itemIsBooked, usePlaceHoursResolverForTest, usePlaceLocationResolverForTest, openNeeds, planDisplayState, planReadiness } from './planRouter';
+import { PLAN_DEFAULT_LENGTH_MS, capabilityForAccessMode, capabilityForSupply, categoryForParty, isProposedPlanExpired, planClosesAt, itemDestination, itemIsBooked, usePlaceHoursResolverForTest, usePlaceLocationResolverForTest, useStopDetailResolversForTest, openNeeds, planDisplayState, planReadiness } from './planRouter';
 import { controlFromCapability } from '../services/bookableProjection';
 import { useTableBookingLinksForTest } from '../services/tableBookingLinks';
 
@@ -928,6 +928,42 @@ test('a place reference is a destination for 30 days after the server resolved i
   // Supply keeps precedence over a place reference.
   const offer = { location: { label: 'Peach Table', address: null, lat: 1, lng: 2 } };
   assert.equal(itemDestination({ ...place, placeResolvedAt: at(1), offer }, now)?.name, 'Peach Table');
+});
+
+test('each place on a Plan shows its photo, whether it is open then, and how to book it', async () => {
+  const restoreLinks = useTableBookingLinksForTest([{ placeId: 'ChIJ_listed', provider: 'resy', url: 'https://resy.com/cities/atl/grill' }]);
+  const asked: string[] = [];
+  const restoreResolvers = useStopDetailResolversForTest({
+    cardFacts: async (placeId) => ({ placeId, photoUrl: `https://api.bytspot.app/places/photo?p=${placeId}`, price: '$$', rating: 4.6 }),
+    contact: async (placeId) => { asked.push(placeId); return placeId === 'ChIJ_site' ? { website: 'https://site.example/', phone: null } : { website: null, phone: null }; },
+  });
+  const restoreHours = usePlaceHoursResolverForTest(async () => [{ open: { day: 5, hour: 17, minute: 0 }, close: { day: 5, hour: 23, minute: 0 } }]);
+  try {
+    const base = { needKind: 'dining', capability: 'details', status: 'available', guestBookedAt: null, guestBookedFor: null, arrivesAt: null };
+    plan.findUnique = async () => planFixture({
+      lifecycle: 'confirmed', expiresAt: null, partySize: 4, latitude: 33.77, longitude: -84.39,
+      startsAt: new Date('2026-12-12T01:00:00Z'),
+      items: [
+        { ...base, id: 'item-1', title: 'Grill', placeId: 'ChIJ_listed' },
+        { ...base, id: 'item-2', title: 'Bar', placeId: 'ChIJ_site', arrivesAt: new Date('2026-12-12T05:00:00Z') },
+        { ...base, id: 'item-3', title: 'Room', placeId: 'ChIJ_room', partyId: 'party-1' },
+        { ...base, id: 'item-4', title: 'Gone', placeId: 'ChIJ_gone', status: 'cancelled' },
+      ],
+    });
+    const { stops, timeZone } = await caller().plans.stopDetails({ planId: 'plan-1' });
+    assert.equal(timeZone, 'America/New_York');
+    assert.deepEqual(stops.map((stop) => stop.itemId), ['item-1', 'item-2'], 'rooms and cancelled stops are skipped');
+    const [grill, bar] = stops;
+    assert.equal(grill.photoUrl, 'https://api.bytspot.app/places/photo?p=ChIJ_listed');
+    assert.equal(grill.rating, 4.6);
+    assert.deepEqual(grill.openAtStop, { at: '2026-12-12T01:00:00.000Z', open: true });
+    assert.equal(grill.booking?.url, 'https://resy.com/cities/atl/grill?seats=4&date=2026-12-11');
+    assert.equal(bar.openAtStop?.open, false, 'midnight is past closing');
+    assert.deepEqual(bar.booking, { kind: 'website', label: 'Visit website', url: 'https://site.example/' });
+    await assert.rejects(() => stranger().plans.stopDetails({ planId: 'plan-1' }), { code: 'NOT_FOUND' });
+  } finally {
+    restoreHours(); restoreResolvers(); restoreLinks();
+  }
 });
 
 test('"I booked it" is the guest\u2019s word, kept apart from what Bytspot booked', async () => {

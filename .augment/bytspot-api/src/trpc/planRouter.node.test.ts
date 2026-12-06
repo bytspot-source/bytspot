@@ -65,6 +65,7 @@ beforeEach(() => {
   // has to hand the caller back the same tables it would see outside.
   (db as any).$transaction = async (fn: (tx: any) => Promise<unknown>) => fn(db);
   (db.partySession as any).findMany = async () => [];
+  (db.partyMedia as any).findMany = async () => [];
   plan.findUnique = async () => null;
   plan.findMany = async () => [];
   plan.create = async () => ({ id: 'plan-1' });
@@ -1363,11 +1364,24 @@ test('bookables exposes only recognized HOST category/type pairs without changin
       startsAt: '2099-03-04T20:00:00.000Z', endsAt: '2099-03-04T23:00:00.000Z',
       capacity: 20, spacesRemaining: 20, requiredMembershipTier: 'green',
       venueName: 'Ponce City Market', latitude: 33.7726, longitude: -84.3654,
-      sessionsFrom: null,
+      sessionsFrom: null, coverURL: null,
     }] });
   }
   assert.equal(store.attempts, 0, 'classification never writes a Plan or admission');
   assert.deepEqual(store.state.snapshots, []);
+});
+
+test('a catalog party carries its cover, so its Discover card shows the same photo as its details', async () => {
+  selectionStore();
+  party.findMany = async () => [publicParty(), publicParty({ id: 'party-bare', title: 'No cover' })];
+  let asked: any;
+  (db.partyMedia as any).findMany = async (args: any) => { asked = args; return [{ id: 'media-cover-1', partyId: 'party-1' }]; };
+  const { offerings } = await caller().plans.bookables({ category: 'events' });
+  assert.equal(asked.where.kind, 'cover', 'only the cover, never album or recap photos');
+  const covered = offerings.find((o) => o.sourceId === 'party-1') as PartyOffering;
+  const bare = offerings.find((o) => o.sourceId === 'party-bare') as PartyOffering;
+  assert.match(covered.coverURL ?? '', /\/media\/parties\/media-cover-1$/);
+  assert.equal(bare.coverURL, null);
 });
 
 test('bookables never leaks a withheld address, and counts seats from granted admissions', async () => {

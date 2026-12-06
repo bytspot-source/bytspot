@@ -632,6 +632,48 @@ test('signing up with an invite code in any letter case credits the inviter', as
   assert.deepEqual(created.map((data) => data.ref), ['usr_inviter', 'vibecheck']);
 });
 
+// ── Sign-up bot defences ──
+function signupCaller(key: string, clientPlatform?: 'ios' | 'web') {
+  return createCaller({ user: null, clientRateLimitKey: key, clientPlatform });
+}
+
+test('a throwaway inbox cannot open an account', async () => {
+  user.findUnique = async () => null;
+  user.create = async () => assert.fail('a throwaway address must not reach the database');
+  await assert.rejects(() => signupCaller('test-disposable').auth.signup({ email: 'bot@mailinator.com', password: 'signup-test-pass-1' }),
+    { code: 'BAD_REQUEST', message: 'Use a permanent email address to sign up.' });
+});
+
+test('one network opens only a few unattested accounts a day', async () => {
+  user.findUnique = async () => null;
+  user.create = async (args: any) => ({ id: `usr_${args.data.email}`, email: args.data.email, name: null });
+  for (let i = 0; i < config.signupUnattestedDailyPerNetwork; i++) {
+    await signupCaller('test-daily-cap', 'web').auth.signup({ email: `person${i}@gmail.com`, password: 'signup-test-pass-1' });
+  }
+  await assert.rejects(() => signupCaller('test-daily-cap', 'web').auth.signup({ email: 'one-more@gmail.com', password: 'signup-test-pass-1' }),
+    { code: 'TOO_MANY_REQUESTS' });
+  await signupCaller('test-daily-cap-elsewhere', 'web').auth.signup({ email: 'elsewhere@gmail.com', password: 'signup-test-pass-1' });
+});
+
+test('once App Attest is required, an iOS sign-up without a valid attestation is refused and web is not', async () => {
+  user.findUnique = async () => null;
+  user.create = async (args: any) => ({ id: 'usr_new', email: args.data.email, name: null });
+  const { challenge } = await signupCaller('test-attest-challenge').auth.attestChallenge();
+  const forged = { keyId: Buffer.alloc(32).toString('base64'), attestation: Buffer.from('forged').toString('base64'), challenge };
+  // Off by default: a forged attestation is only counted as unattested.
+  await signupCaller('test-attest-off', 'ios').auth.signup({ email: 'early@gmail.com', password: 'signup-test-pass-1', appAttest: forged });
+  (config as any).signupRequireAppAttest = true;
+  try {
+    for (const appAttest of [undefined, forged]) {
+      await assert.rejects(() => signupCaller('test-attest-on', 'ios').auth.signup({ email: 'bot@gmail.com', password: 'signup-test-pass-1', appAttest }),
+        { code: 'FORBIDDEN', message: 'Update Bytspot from the App Store to create an account.' });
+    }
+    await signupCaller('test-attest-web', 'web').auth.signup({ email: 'vendor@theirshop.com', password: 'signup-test-pass-1' });
+  } finally {
+    (config as any).signupRequireAppAttest = false;
+  }
+});
+
 // ── Welcome email ──
 // Last in the file: it installs a fake mail client, which stays for the
 // rest of the run.

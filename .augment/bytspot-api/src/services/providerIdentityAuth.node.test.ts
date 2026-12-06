@@ -4,6 +4,8 @@ import assert from 'node:assert/strict';
 import { storedEmailHash } from '../lib/contactHash';
 import { resolveProviderIdentity, suppliedDisplayName, type ProviderIdentityDatabase } from './providerIdentityAuth';
 import { attachProviderIdentity, maskEmail, type ProviderLinkDatabase } from './providerLink';
+import { APPLE_APP_ATTEST_ROOT_PEM, attestChallengeIsValid, issueAttestChallenge, verifyAppAttestation } from './appAttest';
+import { isDisposableEmail } from './disposableEmail';
 
 const identity = { provider: 'google' as const, subject: 'google-subject', email: 'person@example.test', name: 'Person' };
 const linkedUser = { id: 'linked-user', email: 'person@example.test', name: 'Person' };
@@ -166,4 +168,106 @@ test('A supplied name is display text only: trimmed, bounded and free of control
   assert.equal(suppliedDisplayName('   '), undefined);
   assert.equal(suppliedDisplayName(undefined), undefined);
   assert.equal(suppliedDisplayName('x'.repeat(140))?.length, 100);
+});
+
+
+// ── App Attest ──
+// A stand-in chain built like Apple's (root → intermediate → credential
+// certificate carrying the nonce), because a real attestation only comes
+// from an iPhone. Valid for a century from when it was generated.
+const ATTEST_TEST_ROOT = `-----BEGIN CERTIFICATE-----
+MIIB8jCCAXigAwIBAgIUIeuOEmBKmJOwDpG6dDwfIJlYtOUwCgYIKoZIzj0EAwMw
+JzElMCMGA1UEAwwcVGVzdCBBcHAgQXR0ZXN0YXRpb24gUm9vdCBDQTAgFw0yNjEy
+MDYwMTMyNDdaGA8yMTI2MTExMjAxMzI0N1owJzElMCMGA1UEAwwcVGVzdCBBcHAg
+QXR0ZXN0YXRpb24gUm9vdCBDQTB2MBAGByqGSM49AgEGBSuBBAAiA2IABCUAGoxr
+oqURhUAppz/brg6AbRn4ry50p1M4msTe1iTpmJzSnXy4Vjxrf4isZ37kwi4vm+Ip
+LKbtEFh8ggIMc3WydgsOdvl95aMb+LY8E4ruB4NpP34Av6ALtlT8slDehKNjMGEw
+HQYDVR0OBBYEFK0uwolOr4hnMsKNT9fpSdMBPLpYMB8GA1UdIwQYMBaAFK0uwolO
+r4hnMsKNT9fpSdMBPLpYMA8GA1UdEwEB/wQFMAMBAf8wDgYDVR0PAQH/BAQDAgEG
+MAoGCCqGSM49BAMDA2gAMGUCMCbggiQd7rjPJHubkH/BX6A/YdlXY9koWnkd2jlm
+rS1ZhJmdlxSbSmCjXYEjWsRzrQIxAI+S8ugXOHGYTEFRgR9UfiaSvBJaNz08iDyA
+hdtlGhDHELRWEeJZuLnRsiHEbr8nxQ==
+-----END CERTIFICATE-----`;
+const ATTEST_FIXTURE = {
+  "production": {
+    "leaf": "MIICCjCCAZCgAwIBAgIUW7W5rAYuiYz+pAqXIytib7Yj2m8wCgYIKoZIzj0EAwIwJDEiMCAGA1UEAwwZVGVzdCBBcHAgQXR0ZXN0YXRpb24gQ0EgMTAgFw0yNjEyMDYwMTMyNDdaGA8yMTI2MTExMjAxMzI0N1owSzFJMEcGA1UEAwxAYTgwNzA4NjdjZTkxNzFiNzIyOGM5ZGE5YzBjODY1ZThjZWVhNjk5M2JjNzMxZmJlMTlkY2Q5NGMzNmU1MzM0MzBZMBMGByqGSM49AgEGCCqGSM49AwEHA0IABEWVoNWRXauaoUtLFTi2gBUjnbr1BVSOIVaY6mR1KJaPhFmKJQS0exsY9GLGTckt6UduQrMft+ZX4UQcLiyEmZajdzB1MDMGCSqGSIb3Y2QIAgQmMCShIgQgjBT3bOf8Ir+gCmWasn7qmruI0nXOm65l6tSckgpBHCUwHQYDVR0OBBYEFCn5La0hxL2vhzRYjHu4xCZNwQ6OMB8GA1UdIwQYMBaAFKhuEMfhDvYsiJuHJmHvk3HGyIEiMAoGCCqGSM49BAMCA2gAMGUCMBpYkqNWmHc31eqKLICMGb8CiUDKnXUAVraJDWjFeud2drYC1splj3EKH3SIanoxcAIxALBWUy58RPheXs5LqYVat9EBb9AMsKiMSxwbD5jtYrQCRNovw91/96WJsCLNyzWqZw==",
+    "authData": "KS/CLP+TLMes9vX7+cx94tgvyKerB0wNGYaAyGl460BAAAAAAGFwcGF0dGVzdAAAAAAAAAAAIKgHCGfOkXG3IoydqcDIZejO6mmTvHMfvhnc2Uw25TNDoQEC",
+    "keyId": "qAcIZ86RcbcijJ2pwMhl6M7qaZO8cx++GdzZTDblM0M="
+  },
+  "sandbox": {
+    "leaf": "MIICCjCCAZCgAwIBAgIUW7W5rAYuiYz+pAqXIytib7Yj2nAwCgYIKoZIzj0EAwIwJDEiMCAGA1UEAwwZVGVzdCBBcHAgQXR0ZXN0YXRpb24gQ0EgMTAgFw0yNjEyMDYwMTMyNDdaGA8yMTI2MTExMjAxMzI0N1owSzFJMEcGA1UEAwxAMGFlN2I3MzQwODY4NmVlODMxYmRhMTQwNWRkNWE0NTUyMGY0YWFhOGYyZWQzYmNhN2U1OGI4ZGVkYzAwNTEzOTBZMBMGByqGSM49AgEGCCqGSM49AwEHA0IABArM9Op6nOTWJmJ2rLjCpDijF9USVTiY1Y7mcmD/3oC0BQjUd3piq8snn4omg9UC4BFMWLD3qplDQNeZGhV1sJijdzB1MDMGCSqGSIb3Y2QIAgQmMCShIgQg/boRgneNM+An/TcXxk1ijUm/bWmKkPf4CSCula15HKwwHQYDVR0OBBYEFIb0hcmCKHzY0Tg68TFS1/JiGVjUMB8GA1UdIwQYMBaAFKhuEMfhDvYsiJuHJmHvk3HGyIEiMAoGCCqGSM49BAMCA2gAMGUCMQDlHg0KXBH2bBWiNbfQ5da015vMWsvQmMUt7UeZFSlG/xnCvpKvwiA1zesfGImWclICMEQFFULnvveUUSSvGC1BA2CDBAXbJR5OcUQpDJSFZULHmQ2K814Tdni1NcEYwzgbNA==",
+    "authData": "KS/CLP+TLMes9vX7+cx94tgvyKerB0wNGYaAyGl460BAAAAAAGFwcGF0dGVzdGRldmVsb3AAIArntzQIaG7oMb2hQF3VpFUg9Kqo8u07yn5YuN7cAFE5oQEC",
+    "keyId": "Cue3NAhobugxvaFAXdWkVSD0qqjy7TvKfli43twAUTk="
+  },
+  "intermediate": "MIIB8TCCAXigAwIBAgIURbP3yjXSTUxmCzfyRBa24qcYKPgwCgYIKoZIzj0EAwMwJzElMCMGA1UEAwwcVGVzdCBBcHAgQXR0ZXN0YXRpb24gUm9vdCBDQTAgFw0yNjEyMDYwMTMyNDdaGA8yMTI2MTExMjAxMzI0N1owJDEiMCAGA1UEAwwZVGVzdCBBcHAgQXR0ZXN0YXRpb24gQ0EgMTB2MBAGByqGSM49AgEGBSuBBAAiA2IABLYslvyYAHpYqFggugNfgJqUou4XpxKGzXejZopPcSU+YPnle9o+5FMUxRp18kof96aGO7pRoKtD25T2FtG5AAUFEY7RJm3YaIt8XVGBW9rCghuhG9mlb+7+OUBFJeHM1aNmMGQwEgYDVR0TAQH/BAgwBgEB/wIBADAOBgNVHQ8BAf8EBAMCAQYwHQYDVR0OBBYEFKhuEMfhDvYsiJuHJmHvk3HGyIEiMB8GA1UdIwQYMBaAFK0uwolOr4hnMsKNT9fpSdMBPLpYMAoGCCqGSM49BAMDA2cAMGQCMDlfystQ+MYh5ktV9O7racEwaQ9gDegJb0WmUKcRPBwlj0CgFa4C6UMGy1awT180kwIwCaNTZGD/EcNd8yWwMIfk1QSwtyHcs98sfm+dx5oFr7REsq6rPhN/RLKpWVdDdNDJ"
+};
+const ATTEST_APP_ID = 'TEAMID1234.com.example.app';
+const ATTEST_CHALLENGE = 'fixture-challenge';
+
+function cbor(value: unknown): Buffer {
+  const head = (major: number, length: number) => length < 24 ? Buffer.from([(major << 5) | length])
+    : length < 256 ? Buffer.from([(major << 5) | 24, length])
+      : Buffer.from([(major << 5) | 25, length >> 8, length & 0xff]);
+  if (Buffer.isBuffer(value)) return Buffer.concat([head(2, value.length), value]);
+  if (typeof value === 'string') { const bytes = Buffer.from(value); return Buffer.concat([head(3, bytes.length), bytes]); }
+  if (Array.isArray(value)) return Buffer.concat([head(4, value.length), ...value.map(cbor)]);
+  const entries = Object.entries(value as Record<string, unknown>);
+  return Buffer.concat([head(5, entries.length), ...entries.flatMap(([key, item]) => [cbor(key), cbor(item)])]);
+}
+
+function attestationFor(env: 'production' | 'sandbox', authData?: Buffer): string {
+  const fixture = ATTEST_FIXTURE[env];
+  return cbor({
+    fmt: 'apple-appattest',
+    attStmt: { x5c: [Buffer.from(fixture.leaf, 'base64'), Buffer.from(ATTEST_FIXTURE.intermediate, 'base64')], receipt: Buffer.from('receipt') },
+    authData: authData ?? Buffer.from(fixture.authData, 'base64'),
+  }).toString('base64');
+}
+
+function verifyFixture(overrides: Partial<Parameters<typeof verifyAppAttestation>[0]> = {}) {
+  return verifyAppAttestation({
+    attestation: attestationFor('production'), keyId: ATTEST_FIXTURE.production.keyId, challenge: ATTEST_CHALLENGE,
+    appIds: [ATTEST_APP_ID], allowSandbox: false, rootPem: ATTEST_TEST_ROOT, ...overrides,
+  });
+}
+
+test('an App Attest attestation from the genuine app verifies against its root', () => {
+  assert.deepEqual(verifyFixture(), { ok: true, environment: 'production' });
+});
+
+test('an attestation answering another challenge, app or key is refused', () => {
+  assert.deepEqual(verifyFixture({ challenge: 'some-other-challenge' }), { ok: false, reason: 'nonce' });
+  assert.deepEqual(verifyFixture({ appIds: ['TEAMID1234.com.someone.else'] }), { ok: false, reason: 'app' });
+  assert.deepEqual(verifyFixture({ keyId: ATTEST_FIXTURE.sandbox.keyId }), { ok: false, reason: 'key' });
+  const tampered = Buffer.from(ATTEST_FIXTURE.production.authData, 'base64');
+  tampered[40] ^= 0xff;
+  assert.deepEqual(verifyFixture({ attestation: attestationFor('production', tampered) }), { ok: false, reason: 'nonce' });
+});
+
+test('an attestation that does not chain to Apple, or is not an attestation, is refused', () => {
+  assert.deepEqual(verifyFixture({ rootPem: APPLE_APP_ATTEST_ROOT_PEM }), { ok: false, reason: 'chain' });
+  assert.deepEqual(verifyFixture({ attestation: Buffer.from('not cbor at all').toString('base64') }), { ok: false, reason: 'format' });
+  assert.deepEqual(verifyFixture({ attestation: cbor({ fmt: 'packed' }).toString('base64') }), { ok: false, reason: 'format' });
+});
+
+test('an Xcode sandbox attestation is accepted only where sandbox keys are allowed', () => {
+  const sandbox = { attestation: attestationFor('sandbox'), keyId: ATTEST_FIXTURE.sandbox.keyId };
+  assert.deepEqual(verifyFixture(sandbox), { ok: false, reason: 'environment' });
+  assert.deepEqual(verifyFixture({ ...sandbox, allowSandbox: true }), { ok: true, environment: 'sandbox' });
+});
+
+test('an attest challenge is signed, single-purpose and expires after five minutes', () => {
+  const issuedAt = 1_800_000_000_000;
+  const challenge = issueAttestChallenge('secret-a', issuedAt);
+  assert.equal(attestChallengeIsValid(challenge, 'secret-a', issuedAt + 60_000), true);
+  assert.equal(attestChallengeIsValid(challenge, 'secret-b', issuedAt + 60_000), false, 'another secret');
+  assert.equal(attestChallengeIsValid(challenge, 'secret-a', issuedAt + 5 * 60_000 + 1), false, 'expired');
+  assert.equal(attestChallengeIsValid(challenge.replace(/^\d+/, String(issuedAt + 1)), 'secret-a', issuedAt + 60_000), false, 'edited');
+});
+
+test('throwaway inboxes and their subdomains are recognised, real providers are not', () => {
+  assert.equal(isDisposableEmail('bot@mailinator.com'), true);
+  assert.equal(isDisposableEmail('bot@Inbox.Guerrillamail.com'), true);
+  assert.equal(isDisposableEmail('ama@gmail.com'), false);
+  assert.equal(isDisposableEmail('owner@mymailinator.com'), false);
 });

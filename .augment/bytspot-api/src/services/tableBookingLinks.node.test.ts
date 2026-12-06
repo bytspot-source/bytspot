@@ -9,7 +9,8 @@ import {
   tableBookingUrlError,
   useTableBookingLinksForTest,
 } from './tableBookingLinks';
-import { withTableBooking } from '../trpc/placesRouter';
+import { placeContactFrom, withTableBooking } from '../trpc/placesRouter';
+import { prefilledBookingUrl, providerForUrl, stopBooking } from './bookingProviders';
 
 const good = { placeId: 'ChIJ_example-1', provider: 'opentable', url: 'https://www.opentable.com/r/example-grill-atlanta' };
 
@@ -163,4 +164,39 @@ test('long stay links are cut to the listing page and tracking is removed from t
   assert.match(bookingUrlError('airbnb', 'https://abnb.me/AbCdEf') ?? '', /share link.*full airbnb\.com address/);
   assert.match(bookingUrlError('opentable', 'https://www.opentable.com/r/' + 'x'.repeat(BOOKING_URL_MAX)) ?? '', /too long/);
   assert.equal(bookingUrlError('airbnb', cleanBookingUrl('airbnb', airbnb)), null);
+});
+
+test('a Plan stop always gets the best way to book that exists, in order', () => {
+  const plan = { at: new Date('2026-12-12T00:30:00Z'), partySize: 4, timeZone: 'America/New_York' };
+  const listed = stopBooking({ listed: { provider: 'resy', url: 'https://resy.com/cities/atl/venues/grill' }, website: 'https://grill.example', phone: '+14045550100', plan });
+  assert.deepEqual(listed, { kind: 'provider', provider: 'resy', label: 'Book on Resy', url: 'https://resy.com/cities/atl/venues/grill?seats=4&date=2026-12-11' });
+  const onProvider = stopBooking({ listed: null, website: 'https://www.opentable.com/r/grill-atlanta', phone: null, plan });
+  assert.equal(onProvider?.kind, 'provider');
+  assert.equal(onProvider?.label, 'Book on OpenTable');
+  assert.equal(onProvider?.url, 'https://www.opentable.com/r/grill-atlanta?covers=4&dateTime=2026-12-11T19%3A30');
+  assert.deepEqual(stopBooking({ listed: null, website: 'https://grill.example/', phone: '+14045550100', plan }), { kind: 'website', label: 'Visit website', url: 'https://grill.example/' });
+  assert.deepEqual(stopBooking({ listed: null, website: null, phone: '+14045550100', plan }), { kind: 'phone', label: 'Call', url: 'tel:+14045550100' });
+  assert.equal(stopBooking({ listed: null, website: null, phone: null, plan }), null);
+});
+
+test('only table providers that read the date and party size from the link are prefilled', () => {
+  const plan = { at: new Date('2026-12-12T00:30:00Z'), partySize: 6, timeZone: 'America/New_York' };
+  assert.equal(prefilledBookingUrl('tock', 'https://www.exploretock.com/grill', plan), 'https://www.exploretock.com/grill?size=6&date=2026-12-11&time=19%3A30');
+  assert.equal(prefilledBookingUrl('eventbrite', 'https://www.eventbrite.com/e/show-1', plan), 'https://www.eventbrite.com/e/show-1');
+  assert.equal(prefilledBookingUrl('resy', 'https://resy.com/v/grill', { at: null, partySize: null, timeZone: 'America/New_York' }), 'https://resy.com/v/grill');
+  assert.equal(prefilledBookingUrl('opentable', 'https://www.opentable.com/r/x', { ...plan, partySize: 40 }), 'https://www.opentable.com/r/x?dateTime=2026-12-11T19%3A30', 'an implausible party size is left off');
+});
+
+test('a website counts as a booking provider only on its exact host, and never a flight', () => {
+  assert.equal(providerForUrl('https://resy.com/cities/atl/x'), 'resy');
+  assert.equal(providerForUrl('https://resy.com.evil.example/x'), null);
+  assert.equal(providerForUrl('https://www.blade.com/flights'), null);
+  assert.equal(providerForUrl('not a url'), null);
+});
+
+test('a place keeps only an https website and a dialable phone', () => {
+  assert.deepEqual(placeContactFrom({ websiteUri: 'https://grill.example/menu', internationalPhoneNumber: '+1 404-555-0100' }),
+    { website: 'https://grill.example/menu', phone: '+14045550100' });
+  assert.deepEqual(placeContactFrom({ websiteUri: 'http://grill.example', nationalPhoneNumber: '(404) 555-0100' }), { website: null, phone: '4045550100' });
+  assert.deepEqual(placeContactFrom({ websiteUri: 'javascript:alert(1)', internationalPhoneNumber: 'call us' }), { website: null, phone: null });
 });

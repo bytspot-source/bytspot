@@ -243,6 +243,43 @@ export async function resolveCardFacts(placeId: string): Promise<PlaceCardFacts>
   }
 }
 
+export interface PlaceContact {
+  /** https only; anything else is dropped. */
+  website: string | null;
+  /** E.164 where Google has it, else the national form. */
+  phone: string | null;
+}
+
+const CONTACT_FIELDS = 'id,websiteUri,internationalPhoneNumber,nationalPhoneNumber';
+
+export function placeContactFrom(data: Record<string, unknown>): PlaceContact {
+  let website: string | null = null;
+  if (typeof data.websiteUri === 'string') {
+    try {
+      const url = new URL(data.websiteUri);
+      if (url.protocol === 'https:' && url.hostname) website = url.toString().slice(0, 2_000);
+    } catch { website = null; }
+  }
+  const raw = typeof data.internationalPhoneNumber === 'string' ? data.internationalPhoneNumber
+    : typeof data.nationalPhoneNumber === 'string' ? data.nationalPhoneNumber : '';
+  const digits = raw.replace(/[^\d+]/g, '');
+  const phone = /^\+?\d{7,15}$/.test(digits) ? digits : null;
+  return { website, phone };
+}
+
+/** A place's website and phone, for a Plan stop that has no listed booking link. Cached a day. */
+export async function resolvePlaceContact(placeId: string): Promise<PlaceContact> {
+  const none: PlaceContact = { website: null, phone: null };
+  if (!config.googlePlacesApiKey || !/^[A-Za-z0-9_-]{1,255}$/.test(placeId)) return none;
+  try {
+    return await cached(`gp:${CACHE_VERSION}:contact:${placeId}`, 24 * 60 * 60, async () =>
+      placeContactFrom(await gpGet<Record<string, unknown>>(`/places/${encodeURIComponent(placeId)}`, CONTACT_FIELDS, 2500)));
+  } catch (err) {
+    captureError(err, { provider: 'google-places', operation: 'resolvePlaceContact' });
+    return none;
+  }
+}
+
 const openingPointSchema = z.object({
   day: z.number().int().min(0).max(6),
   hour: z.number().int().min(0).max(24),

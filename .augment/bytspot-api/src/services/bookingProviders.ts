@@ -129,3 +129,77 @@ export function bookingLinkExpired(expiresAt: Date | null | undefined, now = Dat
 export function bookingLinkFresh(checkedAt: Date | null | undefined, now = Date.now()): boolean {
   return checkedAt instanceof Date && !Number.isNaN(checkedAt.getTime()) && now - checkedAt.getTime() <= BOOKING_LINK_MAX_AGE_MS;
 }
+
+/** The provider whose own site a link is on, or null. Flight providers are never a place's button. */
+export function providerForUrl(url: string): BookingProvider | null {
+  let host: string;
+  try { host = new URL(url).hostname.toLowerCase(); } catch { return null; }
+  for (const id of BOOKING_PROVIDER_IDS) {
+    if ((BOOKING_PROVIDERS[id].hosts as readonly string[]).includes(host) && !isAviationProvider(id)) return id;
+  }
+  return null;
+}
+
+/** Wall-clock date and time at `at` in `timeZone`, as YYYY-MM-DD and HH:mm. */
+function localDateTime(at: Date, timeZone: string): { date: string; time: string } {
+  const parts = new Intl.DateTimeFormat('en-CA', {
+    timeZone, year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hourCycle: 'h23',
+  }).formatToParts(at);
+  const part = (type: string) => parts.find((entry) => entry.type === type)?.value ?? '';
+  return { date: `${part('year')}-${part('month')}-${part('day')}`, time: `${part('hour')}:${part('minute')}` };
+}
+
+/**
+ * A table link opened on the Plan's date, time and party size, for the
+ * providers whose pages read those from the address. Other providers, and a
+ * Plan with no time or size, get the link as it is.
+ */
+export function prefilledBookingUrl(
+  provider: BookingProvider,
+  url: string,
+  plan: { at: Date | null; partySize: number | null; timeZone: string },
+): string {
+  let parsed: URL;
+  try { parsed = new URL(url); } catch { return url; }
+  const size = plan.partySize && plan.partySize >= 1 && plan.partySize <= 20 ? String(plan.partySize) : null;
+  const when = plan.at && !Number.isNaN(plan.at.getTime()) ? localDateTime(plan.at, plan.timeZone) : null;
+  if (provider === 'opentable') {
+    if (size) parsed.searchParams.set('covers', size);
+    if (when) parsed.searchParams.set('dateTime', `${when.date}T${when.time}`);
+  } else if (provider === 'resy') {
+    if (size) parsed.searchParams.set('seats', size);
+    if (when) parsed.searchParams.set('date', when.date);
+  } else if (provider === 'tock') {
+    if (size) parsed.searchParams.set('size', size);
+    if (when) { parsed.searchParams.set('date', when.date); parsed.searchParams.set('time', when.time); }
+  } else {
+    return url;
+  }
+  return parsed.toString();
+}
+
+export type StopBooking =
+  | { kind: 'provider'; provider: BookingProvider; label: string; url: string }
+  | { kind: 'website'; label: string; url: string }
+  | { kind: 'phone'; label: string; url: string };
+
+/**
+ * How a group books a stop Bytspot does not sell, best first: the hand-checked
+ * provider link, the place's own website when it is on a booking provider, its
+ * website, then its phone. Every one is a handoff Bytspot never sees completed.
+ */
+export function stopBooking(input: {
+  listed: { provider: BookingProvider; url: string } | null;
+  website: string | null;
+  phone: string | null;
+  plan: { at: Date | null; partySize: number | null; timeZone: string };
+}): StopBooking | null {
+  const provider = (id: BookingProvider, url: string): StopBooking =>
+    ({ kind: 'provider', provider: id, label: `Book on ${BOOKING_PROVIDERS[id].label}`, url: prefilledBookingUrl(id, url, input.plan) });
+  if (input.listed) return provider(input.listed.provider, input.listed.url);
+  const onProvider = input.website ? providerForUrl(input.website) : null;
+  if (input.website && onProvider) return provider(onProvider, input.website);
+  if (input.website) return { kind: 'website', label: 'Visit website', url: input.website };
+  if (input.phone) return { kind: 'phone', label: 'Call', url: `tel:${input.phone}` };
+  return null;
+}

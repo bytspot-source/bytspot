@@ -143,6 +143,14 @@ function minutesUntilClose(hours: [number, number][], minute: number): number | 
   return null;
 }
 
+/** Whether a place is open at `at`, read in `timeZone`. Null when its hours are not known. */
+export function openAt(periods: readonly OpeningPeriod[] | null, at: Date, timeZone: string | null | undefined): boolean | null {
+  const hours = periods ? weeklyHours(periods) : null;
+  if (!hours) return null;
+  if (hours === 'always') return true;
+  return minutesUntilClose(hours, localMinuteOfWeek(at, timeZone || TIME_ZONE)) !== null;
+}
+
 function minutesUntilOpen(hours: [number, number][], minute: number): number {
   return Math.min(...hours.map(([open]) => (((open - minute) % WEEK_MINS) + WEEK_MINS) % WEEK_MINS));
 }

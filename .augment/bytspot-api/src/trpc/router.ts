@@ -94,6 +94,7 @@ import { conciergePlanRouter } from './conciergePlanRouter';
 import { conciergeSuggestionsRouter } from './conciergeSuggestionsRouter';
 import { conciergeProcedure, throwConciergeRefusal } from '../services/conciergeAccess';
 import { planRouter } from './planRouter';
+import { planFlightsRouter } from './planFlightsRouter';
 import { coffeeRouter } from './coffeeRouter';
 import { demandRouter } from './demandRouter';
 import { inventoryRouter } from './inventoryRouter';
@@ -1990,6 +1991,7 @@ export const appRouter = router({
   places: placesRouter,
   mobility: mobilityRouter,
   plans: planRouter,
+  planFlights: planFlightsRouter,
   coffee: coffeeRouter,
   demand: demandRouter,
   inventory: inventoryRouter,

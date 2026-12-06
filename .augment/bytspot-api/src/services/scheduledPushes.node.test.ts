@@ -13,6 +13,10 @@ import {
   REMINDER_STAGES,
   sendUpcomingReminders,
 } from './scheduledPushes';
+import { airport, findFlight, flightFrom, parseFlightIdent, useFlightAwareFetchForTest } from './flightAware';
+import { departureConflict, driveMins, landingConflict, leaveBy, nextCheckAt, spokenIdent, UNKNOWN_DRIVE_MINS } from './planFlights';
+import { dueFlightReminder, flightNews, sendFlightReminders } from './flightReminders';
+import { config } from '../config';
 
 const MIN = 60 * 1000;
 const HOUR = 60 * MIN;
@@ -167,4 +171,148 @@ test('The feedback prompt goes once, an hour after the end, to whoever has not r
   assert.equal(result.feedbackRequests, 1);
   assert.deepEqual(sends, [{ userId: 'waiting', dedupeKey: 'feedback.request:party:party-9' }]);
   assert.equal((await sendUpcomingReminders(new Date(now.getTime() + 5 * MIN))).feedbackRequests, 0);
+});
+
+// ── Flights ──
+const ATL = { lat: 33.6407, lng: -84.4277 };
+const MIDTOWN = { lat: 33.7810, lng: -84.3880 };
+function flightRow(overrides: Record<string, unknown> = {}): any {
+  return {
+    id: 'flight-1', planId: 'plan-1', userId: 'owner', ident: 'DL1234', faFlightId: 'DAL1234-1-airline-0', airline: 'Delta Air Lines',
+    originIata: 'ATL', originName: 'Hartsfield-Jackson', originTimeZone: 'America/New_York', originLat: ATL.lat, originLng: ATL.lng,
+    destinationIata: 'LAX', destinationName: 'Los Angeles Intl', destinationTimeZone: 'America/Los_Angeles', destinationLat: 33.9416, destinationLng: -118.4085,
+    international: false, scheduledOut: at(6 * HOUR), scheduledIn: at(11 * HOUR), estimatedOut: null, estimatedIn: null, actualOut: null, actualIn: null,
+    gateOrigin: null, terminalOrigin: null, status: 'Scheduled', cancelled: false, sharedWithPlan: false,
+    notifiedDelayMins: null, notifiedGate: null, checkedAt: null, nextCheckAt: null, createdAt: now, updatedAt: now,
+    ...overrides,
+  };
+}
+
+test('a flight number is read however it is typed, and nothing else is one', () => {
+  assert.deepEqual(parseFlightIdent(' dl 1234 '), { ident: 'DL1234', airline: 'DL', number: '1234' });
+  assert.deepEqual(parseFlightIdent('B6-623'), { ident: 'B6623', airline: 'B6', number: '623' });
+  assert.deepEqual(parseFlightIdent('dal1234'), { ident: 'DAL1234', airline: 'DAL', number: '1234' });
+  for (const bad of ['1234', 'DELTA', '', '12 345', 'DL12345']) assert.equal(parseFlightIdent(bad), null, bad);
+  assert.equal(spokenIdent('DL1234'), 'DL 1234');
+});
+
+test('leave-by is the gate time, less the airport and an overestimated drive', () => {
+  const domestic = flightRow({ scheduledOut: new Date('2026-12-12T21:00:00Z') });
+  const drive = driveMins(MIDTOWN, ATL);
+  assert.ok(drive >= 20 && drive <= 60, `about ${drive} min from Midtown to ATL`);
+  assert.equal(leaveBy(domestic, MIDTOWN, ATL).toISOString(), new Date(Date.parse('2026-12-12T21:00:00Z') - (120 + drive) * MIN).toISOString());
+  const abroad = flightRow({ scheduledOut: new Date('2026-12-12T21:00:00Z'), international: true });
+  assert.equal(leaveBy(domestic, MIDTOWN, ATL).getTime() - leaveBy(abroad, MIDTOWN, ATL).getTime(), 60 * MIN, 'an hour more abroad');
+  const delayed = flightRow({ scheduledOut: new Date('2026-12-12T21:00:00Z'), estimatedOut: new Date('2026-12-12T21:40:00Z') });
+  assert.equal(leaveBy(delayed, MIDTOWN, ATL).getTime() - leaveBy(domestic, MIDTOWN, ATL).getTime(), 40 * MIN, 'a delay moves it');
+  assert.equal(driveMins(null, ATL), UNKNOWN_DRIVE_MINS);
+});
+
+test('a late landing that misses date night is a conflict; an early one, or a flight out, is not', () => {
+  const plan = { startsAt: at(8 * HOUR), endsAt: at(11 * HOUR) };
+  const landing = flightRow({ destinationLat: ATL.lat, destinationLng: ATL.lng, scheduledIn: at(6 * HOUR) });
+  assert.equal(landingConflict(landing, plan, MIDTOWN, ATL), null, 'lands two hours before');
+  const late = { ...landing, estimatedIn: at(7 * HOUR + 30 * MIN) };
+  assert.ok(landingConflict(late, plan, MIDTOWN, ATL), 'delayed 90 min, no longer makes it');
+  assert.equal(landingConflict({ ...late, cancelled: true }, plan, MIDTOWN, ATL), null);
+  assert.equal(landingConflict(flightRow({ scheduledIn: at(9 * HOUR) }), plan, MIDTOWN, ATL), null, 'was never meant to land before');
+  const outAfterDinner = flightRow({ scheduledOut: at(10 * HOUR) });
+  assert.ok(departureConflict(outAfterDinner, plan, MIDTOWN, ATL)?.leaveBy, 'must leave before the Plan ends');
+  assert.equal(departureConflict(flightRow({ scheduledOut: at(16 * HOUR) }), plan, MIDTOWN, ATL), null);
+});
+
+test('FlightAware is asked less often the further away a flight is, and not at all once it lands', () => {
+  assert.deepEqual(nextCheckAt(flightRow({ scheduledOut: at(72 * HOUR), scheduledIn: at(76 * HOUR) }), now), at(24 * HOUR), 'waits for the live window');
+  assert.deepEqual(nextCheckAt(flightRow({ scheduledOut: at(10 * HOUR) }), now), at(3 * HOUR));
+  assert.deepEqual(nextCheckAt(flightRow({ scheduledOut: at(3 * HOUR) }), now), at(30 * MIN));
+  assert.deepEqual(nextCheckAt(flightRow({ scheduledOut: at(30 * MIN) }), now), at(10 * MIN));
+  assert.equal(nextCheckAt(flightRow({ actualIn: at(-MIN) }), now), null);
+  assert.equal(nextCheckAt(flightRow({ cancelled: true }), now), null);
+});
+
+test('a flight is found live when close, from the schedule when far, on its own local date', async () => {
+  (config as any).flightAwareApiKey = 'test-key';
+  const asked: string[] = [];
+  const restore = useFlightAwareFetchForTest(async (url, init) => {
+    asked.push(url);
+    assert.equal(init.headers['x-apikey'], 'test-key');
+    if (url.includes('/airports/')) return new Response(JSON.stringify({ code_iata: 'ATL', name: 'ATL', timezone: 'America/New_York', latitude: ATL.lat, longitude: ATL.lng, country_code: 'US' }));
+    if (url.includes('/flights/')) {
+      return new Response(JSON.stringify({ flights: [
+        { ident_iata: 'DL1234', fa_flight_id: 'late', origin: { code_iata: 'ATL', timezone: 'America/New_York' }, destination: { code_iata: 'LAX', timezone: 'America/Los_Angeles' }, scheduled_out: '2026-10-20T05:30:00Z', scheduled_in: '2026-10-20T10:30:00Z' },
+        { ident_iata: 'DL1234', fa_flight_id: 'right', origin: { code_iata: 'ATL', timezone: 'America/New_York' }, destination: { code_iata: 'LAX', timezone: 'America/Los_Angeles' }, scheduled_out: '2026-10-19T21:00:00Z', scheduled_in: '2026-10-20T02:00:00Z', estimated_out: '2026-10-19T21:25:00Z', gate_origin: 'B12', status: 'Scheduled' },
+      ] }));
+    }
+    return new Response(JSON.stringify({ scheduled: [{ ident_iata: 'DL1234', fa_flight_id: 'sched', origin_iata: 'ATL', destination_iata: 'LAX', scheduled_out: '2026-11-20T21:00:00Z', scheduled_in: '2026-11-21T02:00:00Z' }] }));
+  });
+  try {
+    const close = await findFlight('dl 1234', '2026-10-19', now);
+    assert.equal(close?.faFlightId, 'right', 'the 5 PM flight on the 19th, not the 1:30 AM one on the 20th');
+    assert.equal(close?.gateOrigin, 'B12');
+    assert.equal(close?.estimatedOut?.toISOString(), '2026-10-19T21:25:00.000Z');
+    assert.ok(asked[0].includes('/flights/DL1234?ident_type=designator'));
+    const far = await findFlight('DL1234', '2026-11-20', now);
+    assert.equal(far?.faFlightId, 'sched');
+    assert.equal(far?.originTimeZone, 'America/New_York', 'zone from the airport when the schedule has none');
+    assert.ok(asked.some((url) => url.includes('/schedules/') && url.includes('airline=DL') && url.includes('flight_number=1234')));
+    assert.equal(await findFlight('not a flight', '2026-11-20', now), null);
+  } finally {
+    restore();
+    (config as any).flightAwareApiKey = '';
+  }
+  assert.equal(await airport('ATL'), null, 'nothing is asked, or cached, without a key');
+  assert.equal(flightFrom({ origin: { code_iata: 'ATL' } }), null, 'a flight with no times is not one');
+});
+
+test('a traveller hears about a real delay, a gate, a cancellation, and a landing that now misses the Plan', () => {
+  const plan = { startsAt: at(8 * HOUR), latitude: MIDTOWN.lat, longitude: MIDTOWN.lng };
+  const before = flightRow();
+  assert.deepEqual(flightNews(before, { ...before, estimatedOut: at(6 * HOUR + 10 * MIN) }, plan), [], 'ten minutes is noise');
+  const delayed = flightNews(before, { ...before, estimatedOut: at(6 * HOUR + 40 * MIN) }, plan);
+  assert.equal(delayed[0].title, 'DL 1234 delayed 40 min');
+  assert.equal(flightNews(before, { ...before, estimatedOut: at(6 * HOUR + 45 * MIN), notifiedDelayMins: 40 }, plan).length, 0, 'already told');
+  assert.equal(flightNews(before, { ...before, gateOrigin: 'B12' }, plan)[0].title, 'Gate B12 for DL 1234');
+  const cancelled = flightNews(before, { ...before, cancelled: true, gateOrigin: 'B12' }, plan);
+  assert.deepEqual(cancelled.map((n) => n.kind), ['cancelled'], 'a cancellation is the only news');
+  const inbound = flightRow({ destinationLat: ATL.lat, destinationLng: ATL.lng, destinationTimeZone: 'America/New_York', scheduledOut: at(2 * HOUR), scheduledIn: at(6 * HOUR) });
+  const late = flightNews(inbound, { ...inbound, estimatedIn: at(7 * HOUR + 40 * MIN) }, plan).find((n) => n.kind === 'late-for-plan');
+  assert.match(late?.body ?? '', /after it starts at .*move the table/);
+});
+
+test('check in a day ahead, leave in 30 minutes, and leave now, each once', () => {
+  const plan = { latitude: MIDTOWN.lat, longitude: MIDTOWN.lng };
+  const flight = flightRow({ scheduledOut: at(24 * HOUR + 5 * MIN) });
+  assert.equal(dueFlightReminder(flight, plan, now)?.key, 'check-in');
+  const leave = leaveBy(flightRow({ scheduledOut: at(4 * HOUR) }), MIDTOWN, ATL);
+  const soon = new Date(leave.getTime() - 32 * MIN);
+  assert.equal(dueFlightReminder(flightRow({ scheduledOut: at(4 * HOUR) }), plan, soon)?.key, 'leave-30');
+  const nowish = new Date(leave.getTime() - 2 * MIN);
+  const due = dueFlightReminder(flightRow({ scheduledOut: at(4 * HOUR) }), plan, nowish);
+  assert.equal(due?.key, 'leave-now');
+  assert.equal(due?.title, 'Time to leave for ATL');
+  assert.equal(dueFlightReminder(flightRow({ scheduledOut: at(4 * HOUR), actualOut: at(-MIN) }), plan, nowish), null, 'already gone');
+});
+
+test('a delay reaches everyone on the Plan only while the owner shares the flight', async () => {
+  (config as any).flightAwareApiKey = 'test-key';
+  const restore = useFlightAwareFetchForTest(async () => new Response(JSON.stringify({ flights: [
+    { ident_iata: 'DL1234', fa_flight_id: 'DAL1234-1-airline-0', origin: { code_iata: 'ATL' }, destination: { code_iata: 'LAX' }, scheduled_out: at(6 * HOUR).toISOString(), scheduled_in: at(11 * HOUR).toISOString(), estimated_out: at(6 * HOUR + 50 * MIN).toISOString() },
+  ] })));
+  const updates: any[] = [];
+  const planRow = { id: 'plan-1', title: 'Date night', startsAt: null, endsAt: null, latitude: null, longitude: null, deletedAt: null, participants: [{ userId: 'owner' }, { userId: 'partner' }] };
+  let shared = false;
+  (db.planFlight as any).findMany = async ({ where }: any) => (where.nextCheckAt ? [{ ...flightRow({ sharedWithPlan: shared }), plan: planRow }] : []);
+  (db.planFlight as any).update = async (args: any) => { updates.push(args); return {}; };
+  try {
+    assert.equal(await sendFlightReminders(now), 1);
+    assert.deepEqual(pushes.at(-1)?.userIds, ['owner'], 'a private flight tells only its owner');
+    assert.equal(updates.at(-1).data.notifiedDelayMins, 50);
+    shared = true;
+    sends = [];
+    assert.equal(await sendFlightReminders(now), 2);
+    assert.deepEqual(pushes.at(-1)?.userIds, ['owner', 'partner']);
+  } finally {
+    restore();
+    (config as any).flightAwareApiKey = '';
+  }
 });

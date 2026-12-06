@@ -8,7 +8,8 @@ import type { InterruptionLevel } from './pushPresentation';
 export interface ApnsPayload {
   aps: {
     alert: { title: string; body: string };
-    sound: 'default';
+    /** 'default', or a sound file bundled in the app. */
+    sound: string;
     'interruption-level'?: InterruptionLevel;
     'relevance-score'?: number;
     'thread-id'?: string;

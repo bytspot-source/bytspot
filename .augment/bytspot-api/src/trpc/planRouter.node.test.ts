@@ -9,6 +9,8 @@ import type { Context } from './context';
 import { PLAN_DEFAULT_LENGTH_MS, capabilityForAccessMode, capabilityForSupply, categoryForParty, isProposedPlanExpired, planClosesAt, itemDestination, itemIsBooked, usePlaceHoursResolverForTest, usePlaceLocationResolverForTest, useStopDetailResolversForTest, openNeeds, planDisplayState, planReadiness } from './planRouter';
 import { controlFromCapability } from '../services/bookableProjection';
 import { useTableBookingLinksForTest } from '../services/tableBookingLinks';
+import { useFlightAwareFetchForTest } from '../services/flightAware';
+import { config } from '../config';
 
 const idempotencyKey = '00000000-0000-4000-8000-000000000010';
 const createCaller = createCallerFactory(appRouter);
@@ -2269,4 +2271,58 @@ test('REA location: the creator can kill a forwarded join link; nobody else can'
   assert.notEqual(rotated.joinToken, 'tok-secret');
   assert.deepEqual(written.where, { id: 'plan-1', creatorUserId: 'creator-id', deletedAt: null });
   await assert.rejects(() => guest().plans.rotateJoinLink({ planId: 'plan-1' }), { code: 'NOT_FOUND' });
+});
+
+// ── Flights on a Plan ──
+test('a member adds their own flight; it stays private until they share it, and only they can change it', async () => {
+  const members = { id: 'plan-1', deletedAt: null, startsAt: null, endsAt: null, latitude: 33.78, longitude: -84.39,
+    participants: [{ userId: 'creator-id', status: 'accepted' }, { userId: 'guest-id', status: 'accepted' }] };
+  plan.findUnique = async () => members;
+  const rows: any[] = [];
+  const planFlight = db.planFlight as any;
+  planFlight.count = async () => 0;
+  planFlight.upsert = async ({ create }: any) => { const row = { id: 'flight-1', checkedAt: null, notifiedDelayMins: null, notifiedGate: null, ...create }; rows.push(row); return row; };
+  planFlight.findMany = async ({ where }: any) => rows.filter((r) => r.userId === where.OR[0].userId || (r.sharedWithPlan && where.OR[1].userId.in.includes(r.userId)))
+    .map((r) => ({ ...r, user: { name: 'Ama Owusu' } }));
+  planFlight.findUnique = async ({ where }: any) => rows.find((r) => r.id === where.id) ?? null;
+  planFlight.update = async ({ where, data }: any) => Object.assign(rows.find((r) => r.id === where.id), data);
+  planFlight.delete = async ({ where }: any) => rows.splice(rows.findIndex((r) => r.id === where.id), 1)[0];
+
+  await assert.rejects(() => caller().planFlights.add({ planId: 'plan-1', flight: 'DL1234', date: '2026-12-12' }), { code: 'PRECONDITION_FAILED' });
+  (config as any).flightAwareApiKey = 'test-key';
+  const out = new Date(Date.now() + 30 * 60 * 60 * 1000);
+  const restore = useFlightAwareFetchForTest(async (url) => {
+    if (url.includes('/airports/')) return new Response(JSON.stringify({ code_iata: url.includes('LAX') ? 'LAX' : 'ATL', timezone: 'UTC', latitude: 33.64, longitude: -84.43, country_code: 'US' }));
+    if (url.includes('/flights/')) return new Response(JSON.stringify({ flights: [{ ident_iata: 'DL1234', fa_flight_id: 'fa-1', origin: { code_iata: 'ATL', timezone: 'UTC' }, destination: { code_iata: 'LAX', timezone: 'UTC' }, scheduled_out: out.toISOString(), scheduled_in: new Date(out.getTime() + 5 * 3600_000).toISOString(), gate_origin: 'B12' }] }));
+    return new Response(JSON.stringify({ scheduled: [] }));
+  });
+  try {
+    const day = out.toISOString().slice(0, 10);
+    await assert.rejects(() => caller().planFlights.add({ planId: 'plan-1', flight: 'DL9999', date: '2025-01-01' }), { code: 'NOT_FOUND' });
+    const added = await caller().planFlights.add({ planId: 'plan-1', flight: 'dl 1234', date: day });
+    assert.equal(added.ident, 'DL1234');
+    assert.equal(added.mine, true);
+    assert.equal(added.sharedWithPlan, false);
+    assert.ok(added.leaveBy, 'the owner sees when to leave');
+    assert.equal(added.gate, 'B12');
+    assert.equal(rows[0].international, false);
+    assert.ok(rows[0].nextCheckAt, 'it will be checked again');
+
+    assert.deepEqual((await guest().planFlights.list({ planId: 'plan-1' })).flights, [], 'private until shared');
+    await assert.rejects(() => guest().planFlights.setSharing({ flightId: 'flight-1', shared: true }), { code: 'NOT_FOUND' });
+    await caller().planFlights.setSharing({ flightId: 'flight-1', shared: true });
+    const seen = (await guest().planFlights.list({ planId: 'plan-1' })).flights;
+    assert.equal(seen.length, 1);
+    assert.equal(seen[0].mine, false);
+    assert.equal(seen[0].ownerName, 'Ama');
+    assert.equal(seen[0].gate, null, 'friends see times, not the gate');
+    assert.equal(seen[0].leaveBy, null);
+    await assert.rejects(() => stranger().planFlights.list({ planId: 'plan-1' }), { code: 'NOT_FOUND' });
+    await assert.rejects(() => guest().planFlights.remove({ flightId: 'flight-1' }), { code: 'NOT_FOUND' });
+    assert.deepEqual(await caller().planFlights.remove({ flightId: 'flight-1' }), { removed: true });
+    assert.equal(rows.length, 0);
+  } finally {
+    restore();
+    (config as any).flightAwareApiKey = '';
+  }
 });

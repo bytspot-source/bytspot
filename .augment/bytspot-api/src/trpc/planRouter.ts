@@ -21,6 +21,7 @@ import { areaTimeZone } from '../services/areaTimeZone';
 import { ensureTableBookingLinks, tableBookingLinkFor } from '../services/tableBookingLinks';
 import { protectedProcedure, rateLimitMiddleware, router } from './trpc';
 import { resolvePlaceHours, resolvePlaceLocation } from './placesRouter';
+import { partyMediaUrl } from './partyRouter';
 import { dispatchPlanChanged, dispatchPlanDecided, dispatchPlanInvited, dispatchPlanItemAdded, dispatchPlanJoined, type PlanChange } from '../services/planAlerts';
 import { filteredText } from '../lib/contentFilter';
 
@@ -808,6 +809,11 @@ export const planRouter = router({
           : [];
         const grantedMap = new Map(granted.map((row) => [row.partyId, row._count._all]));
         const sessionFloors = await partySessionPriceFloors(shown.map((party) => party.id), new Date());
+        // Only the cover, as events.nearby sends it: a published party's cover is already public.
+        const covers = shown.length
+          ? await db.partyMedia.findMany({ where: { partyId: { in: shown.map((party) => party.id) }, kind: 'cover' }, select: { id: true, partyId: true } })
+          : [];
+        const coverMap = new Map(covers.map((media) => [media.partyId, partyMediaUrl(media.id)]));
         return { offerings: shown
           .map((party) => {
             // The shared gate already refuses any room that withholds its
@@ -835,6 +841,7 @@ export const planRouter = router({
               // Null when this Party sells no session a guest could still
               // take, which is a different fact from one that costs nothing.
               sessionsFrom: sessionFloors.get(party.id) ?? null,
+              coverURL: coverMap.get(party.id) ?? null,
             };
           }) };
       }

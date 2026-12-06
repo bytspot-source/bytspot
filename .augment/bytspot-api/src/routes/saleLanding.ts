@@ -55,6 +55,7 @@ function renderPage(sale: PublicSale): string {
 
   return renderSharePage({
     robotsNoIndex: true,
+    appClip: true,
     documentTitle: `${title} · Private Sale · Bytspot`,
     description,
     ogTitle: `${title} · ${price}`,

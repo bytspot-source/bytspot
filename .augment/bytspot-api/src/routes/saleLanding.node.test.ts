@@ -48,8 +48,8 @@ beforeEach(() => {
 test('The sale page hands the Smart App Banner the sale link, never the home page', async () => {
   const { status, html, csp, cache } = await get('sale-1');
   assert.equal(status, 200);
-  assert.match(html, /apple-itunes-app" content="app-id=6761876421, app-argument=https:\/\/bytspot\.app\/sale\/sale-1"/);
-  assert.doesNotMatch(html, /app-clip-bundle-id|appclip\.apple\.com|App Clip/i);
+  assert.match(html, /apple-itunes-app" content="app-id=6761876421, app-clip-bundle-id=com\.bytspot\.app\.Clip, app-clip-display=card, app-argument=https:\/\/bytspot\.app\/sale\/sale-1"/);
+  assert.doesNotMatch(html, /appclip\.apple\.com|App Clip/);
   assert.doesNotMatch(html, /app-argument=https:\/\/bytspot\.app\/"/);
   assert.match(html, /Private sale/);
   assert.match(html, /<meta name="robots" content="noindex">/);

@@ -105,6 +105,7 @@ function renderPage(party: PublicParty): string {
 
   return renderSharePage({
     robotsNoIndex: true,
+    appClip: true,
     documentTitle: `${title} · Bytspot`,
     description,
     ogTitle: title,

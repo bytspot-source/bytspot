@@ -63,6 +63,7 @@ test('The Smart App Banner opens the party, not the app root', async () => {
   const { html } = await get('party-1');
   const banner = /<meta name="apple-itunes-app" content="([^"]+)">/.exec(html)?.[1] ?? '';
   assert.match(banner, /app-argument=\S*\/party\/party-1/);
+  assert.match(banner, /app-clip-bundle-id=com\.bytspot\.app\.Clip, app-clip-display=card/, 'Safari shows the App Clip card');
 });
 
 test('The primary CTA is Open in Bytspot, with an App Store fallback, and never a second-domain hand-off', async () => {
@@ -73,7 +74,7 @@ test('The primary CTA is Open in Bytspot, with an App Store fallback, and never 
   assert.equal(primary?.[1], 'https://bytspot.app/party/party-1');
   assert.equal(secondary?.[2], 'Get Bytspot on the App Store');
   assert.match(secondary?.[1] ?? '', /apps\.apple\.com\/app\/id6761876421/);
-  assert.doesNotMatch(html, /appclip\.apple\.com|app-clip-bundle-id|App Clip/i);
+  assert.doesNotMatch(html, /appclip\.apple\.com|App Clip/);
 });
 
 test('An in-app browser is told to open Safari, and the page stays script-free', async () => {
@@ -252,5 +253,5 @@ test('The public page does not grow new fields: no capacity, coordinates, or age
   assert.doesNotMatch(html, /33\.7726|-84\.3655|latitude|longitude/);
   // Age notes exist on the authenticated pass, not on this unauthenticated page.
   assert.doesNotMatch(html, /21\+|ID required|ageNotice|age rule/i);
-  assert.doesNotMatch(html, /App Clip|appclip\.apple\.com|app-clip-bundle-id/i);
+  assert.doesNotMatch(html, /App Clip|appclip\.apple\.com/);
 });

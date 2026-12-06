@@ -13,6 +13,7 @@
  */
 
 export const APP_STORE_ID = '6761876421';
+export const APP_CLIP_BUNDLE_ID = 'com.bytspot.app.Clip';
 export const APP_STORE_URL = `https://apps.apple.com/app/id${APP_STORE_ID}`;
 export const MARKETING_URL = 'https://bytspot.com/';
 
@@ -97,6 +98,8 @@ export interface SharePageOptions {
   bodyHtml: string;
   ctas?: ShareCta[];
   footnote?: string;
+  /** Party and sale links open in the Clip target, so Safari shows its card instead of the App Store banner. */
+  appClip?: boolean;
   /** Centered, shorter card for closed or error states. */
   shell?: boolean;
 }
@@ -217,7 +220,7 @@ ${options.robotsNoIndex ? '<meta name="robots" content="noindex">\n' : ''}<meta 
 ${shareUrl ? `<meta property="og:url" content="${shareUrl}">\n` : ''}${ogImage ? `<meta property="og:image" content="${ogImage}">\n` : ''}<meta name="twitter:card" content="${twitterCard}">
 <meta name="twitter:title" content="${ogTitle}">
 <meta name="twitter:description" content="${ogDescription}">
-${ogImage ? `<meta name="twitter:image" content="${ogImage}">\n` : ''}${shareUrl ? `<meta name="apple-itunes-app" content="app-id=${APP_STORE_ID}, app-argument=${shareUrl}">\n` : ''}<style>
+${ogImage ? `<meta name="twitter:image" content="${ogImage}">\n` : ''}${shareUrl ? `<meta name="apple-itunes-app" content="app-id=${APP_STORE_ID}${options.appClip ? `, app-clip-bundle-id=${APP_CLIP_BUNDLE_ID}, app-clip-display=card` : ''}, app-argument=${shareUrl}">\n` : ''}<style>
 ${SHARE_CSS}
 </style>
 </head><body>

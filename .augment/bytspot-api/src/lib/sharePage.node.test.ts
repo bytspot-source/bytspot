@@ -81,7 +81,14 @@ test('A closed-link shell is noindex, has a way forward, and does not carry a sh
   assert.doesNotMatch(html, /Open in Bytspot/);
 });
 
-test('Share landing sources do not mention App Clips or invent Android availability', () => {
+test('Only a party or sale page asks Safari for the App Clip card', () => {
+  const base = { documentTitle: 'T', description: 'D', heading: 'H', bodyHtml: '', shareUrl: 'https://bytspot.app/party/p-1' };
+  assert.match(renderSharePage({ ...base, appClip: true }),
+    /apple-itunes-app" content="app-id=6761876421, app-clip-bundle-id=com\.bytspot\.app\.Clip, app-clip-display=card, app-argument=https:\/\/bytspot\.app\/party\/p-1"/);
+  assert.doesNotMatch(renderSharePage(base), /app-clip-bundle-id/);
+});
+
+test('Share landing pages never name the App Clip to guests, and plans never ask for it', () => {
   const files = [
     path.join(__dirname, 'sharePage.ts'),
     path.join(__dirname, '../routes/planLanding.ts'),
@@ -90,7 +97,8 @@ test('Share landing sources do not mention App Clips or invent Android availabil
   ];
   for (const file of files) {
     const src = fs.readFileSync(file, 'utf8');
-    assert.doesNotMatch(src, /App Clip|appclip|app-clip-bundle|CLIP_BUNDLE/i, file);
+    assert.doesNotMatch(src, /App Clip/, file);
+    if (file.endsWith('planLanding.ts')) assert.doesNotMatch(src, /appClip/, file);
     assert.doesNotMatch(src, /coming to Android|Android is coming|Android soon/i, file);
   }
 });

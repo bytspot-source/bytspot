@@ -678,7 +678,7 @@ test('plans.primePath ranks a calmer typical arrival ahead and says it is an est
   plan.findUnique = async () => ({
     ...planFixture({
       lifecycle: 'confirmed', partySize: 4, needs: ['nightlife'],
-      startsAt: new Date('2026-12-04T16:00:00-05:00'), endsAt: new Date('2026-12-04T23:00:00-05:00'),
+      startsAt: new Date('2099-12-04T16:00:00-05:00'), endsAt: new Date('2099-12-04T23:00:00-05:00'),
     }),
     items: [
       { id: 'stable-bar-6', needKind: 'nightlife', title: 'Late Room', partyId: 'late', coffeeReservationId: null, capability: 'book', status: 'available', coffeeReservation: null },
@@ -686,8 +686,8 @@ test('plans.primePath ranks a calmer typical arrival ahead and says it is an est
     ],
   });
   party.findMany = async () => [
-    { id: 'late', capacity: 20, status: 'published', admissionPaused: false, closedAt: null, startsAt: new Date('2026-12-04T22:00:00-05:00'), endsAt: new Date('2026-12-05T02:00:00-05:00'), arrivalVenueId: null },
-    { id: 'early', capacity: 20, status: 'published', admissionPaused: false, closedAt: null, startsAt: new Date('2026-12-04T16:00:00-05:00'), endsAt: new Date('2026-12-05T02:00:00-05:00'), arrivalVenueId: null },
+    { id: 'late', capacity: 20, status: 'published', admissionPaused: false, closedAt: null, startsAt: new Date('2099-12-04T22:00:00-05:00'), endsAt: new Date('2099-12-05T02:00:00-05:00'), arrivalVenueId: null },
+    { id: 'early', capacity: 20, status: 'published', admissionPaused: false, closedAt: null, startsAt: new Date('2099-12-04T16:00:00-05:00'), endsAt: new Date('2099-12-05T02:00:00-05:00'), arrivalVenueId: null },
   ];
   partyGuest.groupBy = async () => [];
   const result = await caller().plans.primePath({ planId: 'plan-1' });
@@ -1458,8 +1458,8 @@ test('createWithBookables persists both canonical snapshots and no reservation, 
 
 test('adding a party stamps the arrival venue and start; coffee stamps neither', async () => {
   const store = selectionStore();
-  const startsAt = new Date('2026-12-04T23:00:00Z');
-  party.findMany = async () => [publicParty({ startsAt, endsAt: new Date('2026-12-05T02:00:00Z'), arrivalVenueId: 'venue-pcm' })];
+  const startsAt = new Date('2099-12-04T23:00:00Z');
+  party.findMany = async () => [publicParty({ startsAt, endsAt: new Date('2099-12-05T02:00:00Z'), arrivalVenueId: 'venue-pcm' })];
   await caller().plans.createWithBookables(selectedCreate);
   const coffee = store.state.plan!.items.find((item) => item.selectionKey === 'coffeeSpot:spot-1');
   const room = store.state.plan!.items.find((item) => item.selectionKey === 'party:party-1');

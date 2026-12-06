@@ -11,14 +11,14 @@ datasource db {
 
 // ─── Users ───────────────────────────────────────────
 model User {
-  id                String    @id @default(cuid())
-  email             String    @unique
+  id                String  @id @default(cuid())
+  email             String  @unique
   emailVerifiedAt   DateTime? @map("email_verified_at") // set by an email code or an Apple/Google sign-in
   password          String
   passwordSetAt     DateTime? @map("password_set_at") // null: the password is a generated secret nobody knows
   name              String?
   phone             String?
-  profileImage      String?   @map("profile_image")
+  profileImage      String? @map("profile_image")
   address           String?
   birthday          String?
   /// REA review 2026-11-10 (X6/P1). Self-declared date of birth, set once by
@@ -31,9 +31,9 @@ model User {
   termsAcceptedAt   DateTime? @map("terms_accepted_at")
   /// REA C3. When the member agreed to send concierge requests to a third-party AI provider (OpenAI). Null = not asked or declined.
   aiConsentAt       DateTime? @map("ai_consent_at")
-  notificationPrefs Json?     @map("notification_prefs") // push/email/sms preference toggles
+  notificationPrefs Json?   @map("notification_prefs") // push/email/sms preference toggles
   ref               String? // signup source: "qr", "tiktok", "organic"
-  inviteCode        String?   @unique @map("invite_code") // the member's own code, issued on first use; a new member's `ref` is the inviter's id
+  inviteCode        String? @unique @map("invite_code") // the member's own code, issued on first use; a new member's `ref` is the inviter's id
 
   // Account deletion is soft for a fixed grace period so an accidental or
   // coerced deletion is recoverable; `purgeAfter` is when the row becomes
@@ -252,7 +252,7 @@ model Venue {
   bookingTaps    BookingLinkTap[]
   media          VenueMedia[]
   mapReports     MapReport[]
-  menuLocation   VendorLocation?  @relation("MenuVenue")
+  menuLocation   VendorLocation? @relation("MenuVenue")
   /// Stops whose venue was known when the item was written or backfilled.
   planItems      PlanItem[]
 
@@ -440,8 +440,8 @@ model PartyPerformer {
   createdAt       DateTime  @default(now()) @map("created_at")
   updatedAt       DateTime  @updatedAt @map("updated_at")
 
-  party         Party              @relation(fields: [partyId], references: [id], onDelete: Cascade)
-  confirmedUser User?              @relation("performerConfirmation", fields: [confirmedUserId], references: [id], onDelete: Cascade)
+  party         Party @relation(fields: [partyId], references: [id], onDelete: Cascade)
+  confirmedUser User? @relation("performerConfirmation", fields: [confirmedUserId], references: [id], onDelete: Cascade)
   requestNotes  PartyRequestNote[]
 
   @@index([partyId, status])
@@ -670,10 +670,10 @@ model PartyCheckout {
   createdAt            DateTime  @default(now()) @map("created_at")
   updatedAt            DateTime  @updatedAt @map("updated_at")
 
-  party   Party                 @relation(fields: [partyId], references: [id], onDelete: Cascade)
-  guest   PartyGuest            @relation(fields: [partyGuestId], references: [id], onDelete: Cascade)
-  user    User                  @relation(fields: [userId], references: [id], onDelete: Cascade)
-  session PartySession?         @relation(fields: [sessionId], references: [id], onDelete: Restrict)
+  party   Party         @relation(fields: [partyId], references: [id], onDelete: Cascade)
+  guest   PartyGuest    @relation(fields: [partyGuestId], references: [id], onDelete: Cascade)
+  user    User          @relation(fields: [userId], references: [id], onDelete: Cascade)
+  session PartySession? @relation(fields: [sessionId], references: [id], onDelete: Restrict)
   payouts PartyPayoutTransfer[]
 
   @@unique([partyId, userId, idempotencyKey])
@@ -979,18 +979,18 @@ model UserAchievement {
 
 // ─── User Preferences ─────────────────────────────────
 model UserPreference {
-  id           String   @id @default(cuid())
-  userId       String   @unique @map("user_id")
-  interests    String[] @default([])
-  vibes        String[] @default([])
-  cuisines     String[] @default([])
-  parking      Json? // { covered, evCharging, security }
-  behavior     Json? // { categoryClicks, lastLocations, visitCounts }
+  id        String   @id @default(cuid())
+  userId    String   @unique @map("user_id")
+  interests String[] @default([])
+  vibes     String[] @default([])
+  cuisines  String[] @default([])
+  parking   Json? // { covered, evCharging, security }
+  behavior  Json? // { categoryClicks, lastLocations, visitCounts }
   // Results matching an avoided tag are left out (services/preferenceFit).
-  avoid        String[] @default([])
+  avoid     String[] @default([])
   // Highest Google price level to show, 1 ($) to 4 ($$$$); null = no ceiling.
-  priceCeiling Int?     @map("price_ceiling")
-  updatedAt    DateTime @updatedAt @map("updated_at")
+  priceCeiling Int? @map("price_ceiling")
+  updatedAt DateTime @updatedAt @map("updated_at")
 
   user User @relation(fields: [userId], references: [id], onDelete: Cascade)
 
@@ -1125,15 +1125,15 @@ model PartyEncounterOptIn {
 
 // ─── Reviews ─────────────────────────────────────────
 model Review {
-  id                 String    @id @default(cuid())
-  userId             String    @map("user_id")
-  venueId            String    @map("venue_id")
-  stars              Int // 1-5
-  vibe               Int // 1-10
-  comment            String    @default("")
+  id        String   @id @default(cuid())
+  userId    String   @map("user_id")
+  venueId   String   @map("venue_id")
+  stars     Int // 1-5
+  vibe      Int // 1-10
+  comment   String   @default("")
   /// Hidden by reports awaiting review, or removed by an admin.
   moderationHiddenAt DateTime? @map("moderation_hidden_at")
-  createdAt          DateTime  @default(now()) @map("created_at")
+  createdAt DateTime @default(now()) @map("created_at")
 
   user  User  @relation(fields: [userId], references: [id], onDelete: Cascade)
   venue Venue @relation(fields: [venueId], references: [id], onDelete: Cascade)
@@ -1539,24 +1539,24 @@ model VendorSeller {
   payoutDetail    String?             @map("payout_detail")
 
   /// When the business first met every requirement for going live. Set once.
-  verifiedAt                     DateTime? @map("verified_at")
+  verifiedAt       DateTime? @map("verified_at")
   /// When a Bytspot admin approved the business. It cannot go live without it.
-  approvedAt                     DateTime? @map("approved_at")
-  approvedByUserId               String?   @map("approved_by_user_id")
+  approvedAt       DateTime? @map("approved_at")
+  approvedByUserId String?   @map("approved_by_user_id")
   /// Premium video hosting, granted free by a Bytspot admin. Without it the
   /// business cannot upload video and none is shown.
-  videoHostingAt                 DateTime? @map("video_hosting_at")
-  videoHostingByUserId           String?   @map("video_hosting_by_user_id")
+  videoHostingAt       DateTime? @map("video_hosting_at")
+  videoHostingByUserId String?   @map("video_hosting_by_user_id")
   /// A Bytspot admin's decision to take the business off guest screens. The
   /// reason, when given, is shown to the business in its console and email.
-  pausedAt                       DateTime? @map("paused_at")
-  pausedByUserId                 String?   @map("paused_by_user_id")
-  pausedReason                   String?   @map("paused_reason")
+  pausedAt       DateTime? @map("paused_at")
+  pausedByUserId String?   @map("paused_by_user_id")
+  pausedReason   String?   @map("paused_reason")
   /// A Bytspot admin closed the business for good. History is kept.
-  closedAt                       DateTime? @map("closed_at")
-  closedByUserId                 String?   @map("closed_by_user_id")
+  closedAt       DateTime? @map("closed_at")
+  closedByUserId String?   @map("closed_by_user_id")
   /// Set when a Bytspot admin created the business and invited its owner.
-  createdByUserId                String?   @map("created_by_user_id")
+  createdByUserId String?  @map("created_by_user_id")
   /// REA review 2026-11-10 (P1/V2). An on-premise alcohol licence a Bytspot
   /// admin checked. Without it the business cannot sell bottle sessions.
   alcoholLicenceNumber           String?   @map("alcohol_licence_number")
@@ -1638,16 +1638,16 @@ model VendorLocation {
   createdAt DateTime @default(now()) @map("created_at")
   updatedAt DateTime @updatedAt @map("updated_at")
 
-  seller      VendorSeller               @relation(fields: [sellerId], references: [id], onDelete: Cascade)
-  windows     VendorAvailabilityWindow[]
-  offers      Offer[]
-  media       VendorMedia[]
-  patches     VendorPatch[]
-  bands       VendorBand[]
-  tickets     VendorTicket[]
-  menuVenueId String?                    @unique @map("menu_venue_id")
-  menuVenue   Venue?                     @relation("MenuVenue", fields: [menuVenueId], references: [id], onDelete: SetNull)
-  menuDishes  VendorMenuDish[]
+  seller  VendorSeller               @relation(fields: [sellerId], references: [id], onDelete: Cascade)
+  windows VendorAvailabilityWindow[]
+  offers  Offer[]
+  media   VendorMedia[]
+  patches VendorPatch[]
+  bands   VendorBand[]
+  tickets VendorTicket[]
+  menuVenueId String? @unique @map("menu_venue_id")
+  menuVenue Venue? @relation("MenuVenue", fields: [menuVenueId], references: [id], onDelete: SetNull)
+  menuDishes VendorMenuDish[]
 
   /// Every profile read filters a seller's places by state.
   @@index([sellerId, state])
@@ -2103,24 +2103,24 @@ model VenueMedia {
 /// then `storageKey` is the object and `bytes` is cleared. Clients never see
 /// the key.
 model VendorMedia {
-  id               String          @id @default(cuid())
-  sellerId         String          @map("seller_id")
-  locationId       String?         @map("location_id")
+  id         String          @id @default(cuid())
+  sellerId   String          @map("seller_id")
+  locationId String?         @map("location_id")
   /// The window this hangs off. Named `bookableId` because that is the id the
   /// console already uses for a seller's offering.
-  bookableId       String?         @map("bookable_id")
-  kind             VendorMediaKind
-  position         Int             @default(0)
-  mimeType         String          @map("mime_type")
-  bytes            Bytes?
-  byteSize         Int             @map("byte_size")
-  storageKey       String?         @map("storage_key")
+  bookableId String?         @map("bookable_id")
+  kind       VendorMediaKind
+  position   Int             @default(0)
+  mimeType   String          @map("mime_type")
+  bytes      Bytes?
+  byteSize   Int             @map("byte_size")
+  storageKey String?         @map("storage_key")
   /// Guests see a file only once the Bytspot team approved it: "pending",
   /// "approved" or "rejected". Every new or replaced file starts pending.
-  reviewStatus     String          @default("pending") @map("review_status")
-  reviewedAt       DateTime?       @map("reviewed_at")
-  reviewedByUserId String?         @map("reviewed_by_user_id")
-  reviewNote       String?         @map("review_note")
+  reviewStatus     String    @default("pending") @map("review_status")
+  reviewedAt       DateTime? @map("reviewed_at")
+  reviewedByUserId String?   @map("reviewed_by_user_id")
+  reviewNote       String?   @map("review_note")
 
   createdAt DateTime @default(now()) @map("created_at")
   updatedAt DateTime @updatedAt @map("updated_at")
@@ -2145,22 +2145,22 @@ model VendorMedia {
 /// one canonical venue and one exact menu revision. SQL enforces source scope
 /// and invalidates reviews on content, source or venue-binding changes.
 model VendorMenuDish {
-  id               String    @id @default(cuid())
-  locationId       String    @map("location_id")
-  mediaId          String    @map("media_id")
-  dishName         String    @map("dish_name")
-  aliases          String[]  @default([])
-  reviewStatus     String    @default("pending") @map("review_status")
-  reviewedAt       DateTime? @map("reviewed_at")
-  reviewedByUserId String?   @map("reviewed_by_user_id")
-  reviewNote       String?   @map("review_note")
-  reviewedVenueId  String?   @map("reviewed_venue_id")
-  sourceUpdatedAt  DateTime? @map("source_updated_at")
-  createdAt        DateTime  @default(now()) @map("created_at")
-  updatedAt        DateTime  @updatedAt @map("updated_at")
+  id String @id @default(cuid())
+  locationId String @map("location_id")
+  mediaId String @map("media_id")
+  dishName String @map("dish_name")
+  aliases String[] @default([])
+  reviewStatus String @default("pending") @map("review_status")
+  reviewedAt DateTime? @map("reviewed_at")
+  reviewedByUserId String? @map("reviewed_by_user_id")
+  reviewNote String? @map("review_note")
+  reviewedVenueId String? @map("reviewed_venue_id")
+  sourceUpdatedAt DateTime? @map("source_updated_at")
+  createdAt DateTime @default(now()) @map("created_at")
+  updatedAt DateTime @updatedAt @map("updated_at")
 
   location VendorLocation @relation(fields: [locationId], references: [id], onDelete: Cascade)
-  media    VendorMedia    @relation(fields: [mediaId], references: [id], onDelete: Cascade)
+  media VendorMedia @relation(fields: [mediaId], references: [id], onDelete: Cascade)
 
   @@index([locationId])
   @@index([mediaId])
@@ -2337,34 +2337,34 @@ model SellerPaymentHandle {
 }
 
 model PrivateSale {
-  id                 String    @id @default(cuid())
-  sellerId           String    @map("seller_id")
-  title              String
+  id             String    @id @default(cuid())
+  sellerId       String    @map("seller_id")
+  title          String
   /// Display only. USD.
-  priceCents         Int       @map("price_cents")
+  priceCents     Int       @map("price_cents")
   /// REA PS1. One of services/privateSalesPolicy SALE_CATEGORIES.
-  category           String    @default("other")
+  category       String    @default("other")
   /// Printed face value, required for event tickets (resale cap).
-  faceValueCents     Int?      @map("face_value_cents")
+  faceValueCents Int?      @map("face_value_cents")
   /// Which of the seller's handles the buyer may pay with.
-  providers          String[]
+  providers      String[]
   /// A public place, snapped to about 30 m. Cleared 7 days after the sale closes.
-  meetPlaceName      String?   @map("meet_place_name")
-  meetLat            Float?    @map("meet_lat")
-  meetLng            Float?    @map("meet_lng")
+  meetPlaceName  String?   @map("meet_place_name")
+  meetLat        Float?    @map("meet_lat")
+  meetLng        Float?    @map("meet_lng")
   /// Neighborhood name an unapproved buyer may see instead of the meet point.
-  meetAreaLabel      String?   @map("meet_area_label")
-  windowStart        DateTime  @map("window_start")
-  windowEnd          DateTime  @map("window_end")
-  buyerLimit         Int       @default(1) @map("buyer_limit")
+  meetAreaLabel  String?   @map("meet_area_label")
+  windowStart    DateTime  @map("window_start")
+  windowEnd      DateTime  @map("window_end")
+  buyerLimit     Int       @default(1) @map("buyer_limit")
   /// open | sold | cancelled. An open sale whose window has passed is ended.
-  status             String    @default("open")
-  closedAt           DateTime? @map("closed_at")
-  meetScrubbedAt     DateTime? @map("meet_scrubbed_at")
+  status         String    @default("open")
+  closedAt       DateTime? @map("closed_at")
+  meetScrubbedAt DateTime? @map("meet_scrubbed_at")
   /// Hidden by reports awaiting review, or removed by an admin.
   moderationHiddenAt DateTime? @map("moderation_hidden_at")
-  createdAt          DateTime  @default(now()) @map("created_at")
-  updatedAt          DateTime  @updatedAt @map("updated_at")
+  createdAt      DateTime  @default(now()) @map("created_at")
+  updatedAt      DateTime  @updatedAt @map("updated_at")
 
   seller   User                 @relation("privateSaleSeller", fields: [sellerId], references: [id], onDelete: Cascade)
   requests PrivateSaleRequest[]

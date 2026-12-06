@@ -82,6 +82,16 @@ const envSchema = z.object({
   // Off until the iOS/web builds that send age + terms consent ship; when on,
   // auth.signup refuses a request without them.
   SIGNUP_REQUIRE_AGE_AND_TERMS: z.enum(['true', 'false']).default('false'),
+  // Sign-up bot defences. Off until the iOS build that sends an App Attest
+  // attestation is the one members have; when on, an iOS sign-up without a
+  // valid attestation is refused. Web sign-ups are capped per network instead.
+  SIGNUP_REQUIRE_APP_ATTEST: z.enum(['true', 'false']).default('false'),
+  SIGNUP_UNATTESTED_DAILY_PER_NETWORK: z.coerce.number().int().min(0).max(1_000).default(5),
+  SIGNUP_ATTESTED_DAILY_PER_NETWORK: z.coerce.number().int().min(0).max(10_000).default(30),
+  // Comma-separated TEAMID.bundle ids allowed to attest.
+  APP_ATTEST_APP_IDS: z.string().trim().min(1).default('MK4J6M36S8.com.bytspot.app'),
+  // Xcode builds attest against Apple's sandbox. Never on in production.
+  APP_ATTEST_ALLOW_SANDBOX: z.enum(['true', 'false']).default('false'),
   // REA P1 re-review: 18+/21+ request, checkout, approve, check-in and host
   // age gates. Default off so shipping the API before a client that can call
   // consent.setAge does not lock existing members out of age-gated parties.
@@ -238,6 +248,11 @@ export const config = {
   autoRefundUnhonouredPayments: env.AUTO_REFUND_UNHONOURED_PAYMENTS === 'true',
   minSignupAge: env.MIN_SIGNUP_AGE,
   signupRequireAgeAndTerms: env.SIGNUP_REQUIRE_AGE_AND_TERMS === 'true',
+  signupRequireAppAttest: env.SIGNUP_REQUIRE_APP_ATTEST === 'true',
+  signupUnattestedDailyPerNetwork: env.SIGNUP_UNATTESTED_DAILY_PER_NETWORK,
+  signupAttestedDailyPerNetwork: env.SIGNUP_ATTESTED_DAILY_PER_NETWORK,
+  appAttestAppIds: env.APP_ATTEST_APP_IDS.split(',').map((id) => id.trim()).filter(Boolean),
+  appAttestAllowSandbox: env.APP_ATTEST_ALLOW_SANDBOX === 'true',
   ageGateEnforced: env.AGE_GATE_ENFORCED === 'true',
   termsVersion: env.TERMS_VERSION,
   payoutAlertEmail: env.PAYOUT_ALERT_EMAIL,

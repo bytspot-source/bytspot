@@ -34,6 +34,8 @@ const mutations = Object.entries(procedures)
 /** Mutations that are unauthenticated by design. Anything else must reject. */
 const PUBLIC_MUTATIONS = new Set([
   'auth.signup', 'auth.login', 'auth.appleSignIn', 'auth.googleSignIn',
+  // The App Attest challenge is fetched before an account exists.
+  'auth.attestChallenge',
   // "Forgot password": the member cannot sign in, which is why they are here.
   'auth.requestPasswordReset', 'auth.resetPassword',
   // The refresh token is the credential; the access token may already have lapsed.

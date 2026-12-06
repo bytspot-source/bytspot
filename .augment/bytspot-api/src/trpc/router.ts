@@ -10,6 +10,8 @@ import { db } from '../lib/db';
 import { serializableTransactionWithRetry } from '../lib/transactions';
 import { cached, getRedis } from '../lib/redis';
 import { config } from '../config';
+import { issueAttestChallenge } from '../services/appAttest';
+import { enforceSignupDefences } from '../services/signupDefences';
 import {
   sendWelcomeEmail,
   sendBetaLeadEmail,
@@ -300,6 +302,11 @@ export function signupConsent(input: { birthDate?: string; ageConfirmed18?: bool
  * ── Auth sub-router ───────────────────────────────────
  */
 const authRouter = router({
+  /** A one-time challenge the iOS app attests with App Attest before auth.signup. */
+  attestChallenge: publicProcedure
+    .use(rateLimitMiddleware({ windowMs: 60_000, max: 20, label: 'auth:attest-challenge' }))
+    .mutation(() => ({ challenge: issueAttestChallenge(config.jwtSecret) })),
+
   /** POST /auth/signup → auth.signup mutation */
   signup: publicProcedure
     .use(rateLimitMiddleware({ windowMs: 60_000, max: 5, label: 'auth:signup' }))
@@ -314,10 +321,17 @@ const authRouter = router({
       ageConfirmed18: z.boolean().optional(),
       acceptTerms: z.boolean().optional(),
       termsVersion: z.string().trim().max(40).optional(),
+      // Sent by iOS builds from 1.1.27; see auth.attestChallenge.
+      appAttest: z.object({
+        keyId: z.string().trim().min(1).max(100),
+        attestation: z.string().trim().min(1).max(20_000),
+        challenge: z.string().trim().min(1).max(200),
+      }).optional(),
     }))
-    .mutation(async ({ input }) => {
+    .mutation(async ({ ctx, input }) => {
       const { email, password, name, ref } = input;
       const consent = signupConsent(input);
+      await enforceSignupDefences({ email, appAttest: input.appAttest, clientKey: ctx.clientRateLimitKey, platform: ctx.clientPlatform });
 
       const existing = await db.user.findUnique({ where: { email } }) ?? await extraEmailOwnerId(email);
       if (existing) {

@@ -2,7 +2,7 @@ import { db } from '../lib/db';
 import { config } from '../config';
 import { getRedis } from '../lib/redis';
 import { sendApnsNotification, type ApnsPayload } from './apns';
-import { pushPresentation, pushSound, pushThreadId } from './pushPresentation';
+import { BYTSPOT_SOUND, pushPresentation, pushThreadId } from './pushPresentation';
 import {
   getEligibleIosPushDevices,
   invalidateIosPushDevice,
@@ -123,7 +123,7 @@ export function apnsPayload(input: {
   return {
     aps: {
       alert: { title: input.title, body: input.body },
-      sound: pushSound(input.type),
+      sound: BYTSPOT_SOUND,
       'interruption-level': presentation.interruptionLevel,
       'relevance-score': presentation.relevanceScore,
       ...(threadId ? { 'thread-id': threadId } : {}),

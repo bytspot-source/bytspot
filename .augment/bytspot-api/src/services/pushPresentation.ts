@@ -32,14 +32,8 @@ const PASSIVE = new Set([
   'vibe.match',
 ]);
 
-/** The Bytspot tone, bundled in the iPhone app. Played only on reminders, so it always means something is coming up. */
-export const REMINDER_SOUND = 'bytspot-reminder.wav';
-
-const REMINDER_TYPES = new Set(['reminder.party', 'reminder.plan', 'reminder.flight', 'flight.update']);
-
-export function pushSound(type: string): string {
-  return REMINDER_TYPES.has(type) ? REMINDER_SOUND : 'default';
-}
+/** The Bytspot tone, bundled in the iPhone app and played on every Bytspot push. An app without the file plays the default sound. */
+export const BYTSPOT_SOUND = 'bytspot-reminder.wav';
 
 export function pushPresentation(type: string, stage?: '24h' | '2h' | '30m'): PushPresentation {
   if (type === 'reminder.flight') {

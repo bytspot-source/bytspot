@@ -15,6 +15,7 @@ import { latestCrowdByVenue } from '../services/latestCrowd';
 import { boundingBoxWhere } from '../services/geoBox';
 import { legsForPlan, sequenceForAppend, type PlanLegSource } from '../services/planLegs';
 import { stampForPlanItem } from '../services/planStops';
+import { derivePlanHeadcount } from '../services/planHeadcount';
 import { planFeasibility } from '../services/planFeasibility';
 import { buildItinerary, openAt, type ItineraryStopInput, type TimeSource } from '../services/itinerary';
 import { providerForUrl, stopBooking } from '../services/bookingProviders';
@@ -891,6 +892,11 @@ export const planRouter = router({
         const plan = await tx.plan.create({ data: {
           ...planInput, idempotencyKey: input.idempotencyKey, creatorUserId: ctx.user.userId,
           bookableCreationHash, joinToken: newJoinToken(),
+          headcount: derivePlanHeadcount({
+            partySize: planInput.partySize,
+            hostUserId: ctx.user.userId,
+            participants: [{ userId: ctx.user.userId, status: 'accepted' }],
+          }),
           expiresAt: input.startsAt ?? new Date(Date.now() + PROPOSED_PLAN_TTL_MS),
           participants: { create: { userId: ctx.user.userId, role: 'creator', status: 'accepted', respondedAt: new Date() } },
         } });
@@ -941,6 +947,11 @@ export const planRouter = router({
             latitude: input.latitude ?? null,
             longitude: input.longitude ?? null,
             partySize: input.partySize ?? null,
+            headcount: derivePlanHeadcount({
+              partySize: input.partySize ?? null,
+              hostUserId: ctx.user.userId,
+              participants: [{ userId: ctx.user.userId, status: 'accepted' }],
+            }),
             joinToken: newJoinToken(),
             needs: [...new Set(input.needs)],
             expiresAt,
@@ -1485,6 +1496,18 @@ export const planRouter = router({
           data: { status: input.response, respondedAt: now },
         });
         if (answered.count === 0) throw planNotFound();
+        await tx.plan.update({
+          where: { id: fresh.id },
+          data: {
+            headcount: derivePlanHeadcount({
+              partySize: fresh.partySize,
+              hostUserId: fresh.creatorUserId,
+              participants: fresh.participants.map((seat) => (
+                seat.userId === ctx.user.userId ? { ...seat, status: input.response } : seat
+              )),
+            }),
+          },
+        });
         return { status: input.response };
       }, 'Another change to this Plan is in flight. Try again.');
     }),
@@ -1507,6 +1530,18 @@ export const planRouter = router({
           data: { status: 'removed', respondedAt: now },
         });
         if (removed.count === 0) throw new TRPCError({ code: 'NOT_FOUND', message: 'That person is not on this Plan.' });
+        await tx.plan.update({
+          where: { id: fresh.id },
+          data: {
+            headcount: derivePlanHeadcount({
+              partySize: fresh.partySize,
+              hostUserId: fresh.creatorUserId,
+              participants: fresh.participants.map((seat) => (
+                seat.userId === input.userId ? { ...seat, status: 'removed' } : seat
+              )),
+            }),
+          },
+        });
         return { status: 'removed' as const };
       }, 'Another change to this Plan is in flight. Try again.');
     }),
@@ -1557,7 +1592,14 @@ export const planRouter = router({
           if (plan.lifecycle === 'proposed') data.expiresAt = input.startsAt ?? new Date(now.getTime() + PROPOSED_PLAN_TTL_MS);
         }
         if (input.endsAt !== undefined) data.endsAt = input.endsAt;
-        if (input.partySize !== undefined) data.partySize = input.partySize;
+        if (input.partySize !== undefined) {
+          data.partySize = input.partySize;
+          data.headcount = derivePlanHeadcount({
+            partySize: input.partySize,
+            hostUserId: plan.creatorUserId,
+            participants: plan.participants,
+          });
+        }
         if (input.budgetCents !== undefined) data.budgetCents = input.budgetCents;
         if (input.areaLabel !== undefined) data.areaLabel = input.areaLabel;
         if (input.latitude !== undefined) { data.latitude = input.latitude; data.longitude = input.longitude; }
@@ -1750,6 +1792,11 @@ export const planRouter = router({
               latitude: null,
               longitude: null,
               partySize: input.partySize ?? null,
+              headcount: derivePlanHeadcount({
+                partySize: input.partySize ?? null,
+                hostUserId: ctx.user.userId,
+                participants: [{ userId: ctx.user.userId, status: 'accepted' }],
+              }),
               joinToken: newJoinToken(),
               needs: [input.needKind],
               expiresAt,

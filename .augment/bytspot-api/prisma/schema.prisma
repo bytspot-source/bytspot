@@ -1196,6 +1196,10 @@ model Plan {
   latitude             Float?
   longitude            Float?
   partySize            Int?      @map("party_size")
+  /// People Nash counts for this Plan. A named party size when the group
+  /// gave one, otherwise accepted invitees plus the host. Null means unknown:
+  /// old rows are not backfilled, and a reader must not treat null as measured.
+  headcount            Int?      @map("headcount")
   /// The ceiling the group named. Null is not zero: a Plan without a budget
   /// publishes demand the budget match rule simply does not apply to.
   budgetCents          Int?      @map("budget_cents")

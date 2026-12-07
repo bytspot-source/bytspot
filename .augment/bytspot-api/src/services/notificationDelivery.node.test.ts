@@ -105,12 +105,17 @@ test('The payload carries presentation and only Bytspot action routes', () => {
   });
   assert.deepEqual(payload.actions, { directions: 'https://bytspot.app/party/p_1?intent=arrival' });
   assert.equal('actions' in apnsPayload({ title: 't', body: 'b', url: 'https://bytspot.app/discover', type: 'packed' }), false);
-  // The Bytspot tone means something is coming up; everything else sounds like any app.
-  assert.equal(apnsPayload({ title: 't', body: 'b', url: 'https://bytspot.app/plan/p', type: 'flight.update' }).aps.sound, 'bytspot-reminder.wav');
-  assert.equal(apnsPayload({ title: 't', body: 'b', url: 'https://bytspot.app/discover', type: 'vibe.match' }).aps.sound, 'default');
+  // Every Bytspot push plays the Bytspot tone, reminders and everything else alike.
+  for (const type of ['flight.update', 'vibe.match', 'plan.joined', 'party.rsvp']) {
+    assert.equal(apnsPayload({ title: 't', body: 'b', url: 'https://bytspot.app/discover', type }).aps.sound, 'bytspot-reminder.wav', type);
+  }
 });
 
+// 2 PM in New York, outside the 10 PM to 9 AM quiet hours, so these do not depend on when they run.
+const afternoon = new Date('2026-11-28T19:00:00.000Z');
+
 const packedCopy = {
+  now: afternoon,
   venueId: 'venue-1',
   venueName: 'The Optimist',
   venueSlug: 'the-optimist',

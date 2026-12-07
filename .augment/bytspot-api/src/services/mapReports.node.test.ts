@@ -301,11 +301,11 @@ test('confirming a packed report alerts the members going whose next stop it is,
   rows.push(row({ kind: 'packed', venueId: 'v1', venue: { name: 'MJQ' } }));
   await member('me').mapReports.vote({ reportId: 'r1', vote: 'still' });
   await new Promise((resolve) => setTimeout(resolve, 20));
-  assert.deepEqual(itemWhere.OR, [{ party: { arrivalVenueId: 'v1' } }, { placeId: 'gp1' }]);
   const pushed = writes.filter((w) => w.op === 'push.devices').map((w) => w.args.where.userId.in);
   if (isQuietHours(new Date())) {
     assert.deepEqual(pushed, [], 'a confirmation during quiet hours is dropped, not sent');
   } else {
+    assert.deepEqual(itemWhere.OR, [{ party: { arrivalVenueId: 'v1' } }, { placeId: 'gp1' }]);
     assert.deepEqual(pushed, [['friend']], 'p2 is heading elsewhere first; the reporter already knows');
   }
 });

@@ -114,6 +114,9 @@ services:
         sync: false
       - key: BAND_SUN_MASTER_KEY
         sync: false
+      # Flight status for flights on a Plan. Without it, Add flight is unavailable.
+      - key: FLIGHTAWARE_API_KEY
+        sync: false
 
   # ─── Deletion purge: the half of "delete my account" that actually deletes ─
   # A deletion request only sets a 30-day purge date; without this schedule
@@ -269,5 +272,8 @@ services:
       - key: APNS_BUNDLE_ID
         sync: false
       - key: APNS_ENVIRONMENT
+        sync: false
+      # Flight status for flights on a Plan. Without it, flights get no live updates.
+      - key: FLIGHTAWARE_API_KEY
         sync: false
 

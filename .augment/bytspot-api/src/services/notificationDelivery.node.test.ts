@@ -97,7 +97,7 @@ test('The payload carries presentation and only Bytspot action routes', () => {
   });
   assert.deepEqual(payload.aps, {
     alert: { title: 'Time to head out', body: 'Rooftop starts in 30 minutes.' },
-    sound: 'default',
+    sound: 'bytspot-reminder.wav',
     'interruption-level': 'time-sensitive',
     'relevance-score': 1,
     'thread-id': 'party:p_1',
@@ -105,6 +105,9 @@ test('The payload carries presentation and only Bytspot action routes', () => {
   });
   assert.deepEqual(payload.actions, { directions: 'https://bytspot.app/party/p_1?intent=arrival' });
   assert.equal('actions' in apnsPayload({ title: 't', body: 'b', url: 'https://bytspot.app/discover', type: 'packed' }), false);
+  // The Bytspot tone means something is coming up; everything else sounds like any app.
+  assert.equal(apnsPayload({ title: 't', body: 'b', url: 'https://bytspot.app/plan/p', type: 'flight.update' }).aps.sound, 'bytspot-reminder.wav');
+  assert.equal(apnsPayload({ title: 't', body: 'b', url: 'https://bytspot.app/discover', type: 'vibe.match' }).aps.sound, 'default');
 });
 
 const packedCopy = {

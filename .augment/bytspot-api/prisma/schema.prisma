@@ -72,6 +72,7 @@ model User {
   hostedParties         Party[]               @relation("partyHost")
   partyGuests           PartyGuest[]
   createdPlans          Plan[]                @relation("planCreator")
+  planFlights           PlanFlight[]
   planSeats             PlanParticipant[]
   activeDays            UserActiveDay[]
   coffeeSpots           CoffeeSpot[]          @relation("coffeeSpotOwner")
@@ -1222,6 +1223,7 @@ model Plan {
   creator      User              @relation("planCreator", fields: [creatorUserId], references: [id], onDelete: Cascade)
   participants PlanParticipant[]
   items        PlanItem[]
+  flights      PlanFlight[]
   demands      Demand[]
 
   @@unique([creatorUserId, idempotencyKey])
@@ -1230,6 +1232,55 @@ model Plan {
 }
 
 /// A participant owns exactly one thing: whether they are going.
+/// A flight one member takes around a Plan, kept current from FlightAware.
+/// Only its owner is reminded; the Plan sees it only while the owner shares it.
+model PlanFlight {
+  id                  String    @id @default(cuid())
+  planId              String    @map("plan_id")
+  userId              String    @map("user_id")
+  /// As the member typed it, upper-cased: "DL1234".
+  ident               String
+  faFlightId          String?   @map("fa_flight_id")
+  airline             String?
+  originIata          String    @map("origin_iata")
+  originName          String?   @map("origin_name")
+  originTimeZone      String?   @map("origin_time_zone")
+  originLat           Float?    @map("origin_lat")
+  originLng           Float?    @map("origin_lng")
+  destinationIata     String    @map("destination_iata")
+  destinationName     String?   @map("destination_name")
+  destinationTimeZone String?   @map("destination_time_zone")
+  destinationLat      Float?    @map("destination_lat")
+  destinationLng      Float?    @map("destination_lng")
+  /// Origin and destination are in different countries: three hours at the airport, not two.
+  international       Boolean   @default(false)
+  scheduledOut        DateTime  @map("scheduled_out")
+  scheduledIn         DateTime  @map("scheduled_in")
+  estimatedOut        DateTime? @map("estimated_out")
+  estimatedIn         DateTime? @map("estimated_in")
+  actualOut           DateTime? @map("actual_out")
+  actualIn            DateTime? @map("actual_in")
+  gateOrigin          String?   @map("gate_origin")
+  terminalOrigin      String?   @map("terminal_origin")
+  status              String?
+  cancelled           Boolean   @default(false)
+  sharedWithPlan      Boolean   @default(false) @map("shared_with_plan")
+  /// The delay the owner was last told about, so a wobble of a few minutes is not a push.
+  notifiedDelayMins   Int?      @map("notified_delay_mins")
+  notifiedGate        String?   @map("notified_gate")
+  checkedAt           DateTime? @map("checked_at")
+  nextCheckAt         DateTime? @map("next_check_at")
+  createdAt           DateTime  @default(now()) @map("created_at")
+  updatedAt           DateTime  @updatedAt @map("updated_at")
+
+  plan Plan @relation(fields: [planId], references: [id], onDelete: Cascade)
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([planId, userId, ident, scheduledOut])
+  @@index([nextCheckAt])
+  @@map("plan_flights")
+}
+
 model PlanParticipant {
   id          String    @id @default(cuid())
   planId      String    @map("plan_id")

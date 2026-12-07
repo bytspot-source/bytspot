@@ -14,10 +14,18 @@ process.env.BYTSPOT_RUNTIME = 'job';
 
 async function main(): Promise<void> {
   const { sendUpcomingReminders } = await import('../services/scheduledPushes');
-  const { initErrorTracking } = await import('../lib/observability');
+  const { initErrorTracking, captureError } = await import('../lib/observability');
   initErrorTracking();
-  const result = await sendUpcomingReminders(new Date());
-  console.log(`[reminders] party ${result.partyReminders}, plan ${result.planReminders}, feedback ${result.feedbackRequests}`);
+  const captureFlightError = (err: unknown) => captureError(err, { job: 'flight-reminders' });
+  const { sendFlightReminders } = await import('../services/flightReminders');
+  const now = new Date();
+  const result = await sendUpcomingReminders(now);
+  // A FlightAware outage must not cost anyone their Party or Plan reminder, so flights run last and alone.
+  const flights = await sendFlightReminders(now).catch((err) => {
+    captureFlightError(err);
+    return 0;
+  });
+  console.log(`[reminders] party ${result.partyReminders}, plan ${result.planReminders}, feedback ${result.feedbackRequests}, flight ${flights}`);
 }
 
 async function disconnect(): Promise<void> {

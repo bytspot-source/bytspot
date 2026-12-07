@@ -32,7 +32,20 @@ const PASSIVE = new Set([
   'vibe.match',
 ]);
 
+/** The Bytspot tone, bundled in the iPhone app. Played only on reminders, so it always means something is coming up. */
+export const REMINDER_SOUND = 'bytspot-reminder.wav';
+
+const REMINDER_TYPES = new Set(['reminder.party', 'reminder.plan', 'reminder.flight', 'flight.update']);
+
+export function pushSound(type: string): string {
+  return REMINDER_TYPES.has(type) ? REMINDER_SOUND : 'default';
+}
+
 export function pushPresentation(type: string, stage?: '24h' | '2h' | '30m'): PushPresentation {
+  if (type === 'reminder.flight') {
+    return stage === '30m' ? { interruptionLevel: 'time-sensitive', relevanceScore: 1 } : { interruptionLevel: 'active', relevanceScore: 0.8 };
+  }
+  if (type === 'flight.update') return { interruptionLevel: 'time-sensitive', relevanceScore: 0.95 };
   if (type === 'reminder.party' || type === 'reminder.plan') {
     const category = type === 'reminder.party' ? { category: 'PARTY_REMINDER' as const } : {};
     if (stage === '30m') return { interruptionLevel: 'time-sensitive', relevanceScore: 1, ...category };

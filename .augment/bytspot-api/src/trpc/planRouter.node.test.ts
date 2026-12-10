@@ -8,6 +8,7 @@ import { db } from '../lib/db';
 import type { Context } from './context';
 import { PLAN_DEFAULT_LENGTH_MS, capabilityForAccessMode, capabilityForSupply, categoryForParty, isProposedPlanExpired, planClosesAt, itemDestination, itemIsBooked, usePlaceHoursResolverForTest, usePlaceLocationResolverForTest, useStopDetailResolversForTest, openNeeds, planDisplayState, planReadiness } from './planRouter';
 import { controlFromCapability } from '../services/bookableProjection';
+import { listedStopCategoryTerms, listedStopNeed } from '../services/discoveryTaxonomy';
 import { useTableBookingLinksForTest } from '../services/tableBookingLinks';
 import { useFlightAwareFetchForTest } from '../services/flightAware';
 import { config } from '../config';
@@ -93,6 +94,7 @@ beforeEach(() => {
   party.findMany = async () => [];
   // A place reference looks up a Venue by Google place id. No match unless a test says so.
   (db.venue as any).findUnique = async () => null;
+  (db.venue as any).findMany = async () => [];
 });
 
 // ─── Derived state ────────────────────────────────────────────────────────────
@@ -977,6 +979,7 @@ test('each place on a Plan shows its photo, whether it is open then, and how to 
       lifecycle: 'confirmed', expiresAt: null, partySize: 4, latitude: 33.77, longitude: -84.39,
       startsAt: new Date('2026-12-12T01:00:00Z'),
       items: [
+        { ...base, id: 'manual', title: 'Corner Cafe', selectionKey: 'listedPlace:listed-1', venue: listedVenue(), placeId: null },
         { ...base, id: 'item-1', title: 'Grill', placeId: 'ChIJ_listed' },
         { ...base, id: 'item-2', title: 'Bar', placeId: 'ChIJ_site', arrivesAt: new Date('2026-12-12T05:00:00Z') },
         { ...base, id: 'item-3', title: 'Room', placeId: 'ChIJ_room', partyId: 'party-1' },
@@ -985,7 +988,8 @@ test('each place on a Plan shows its photo, whether it is open then, and how to 
     });
     const { stops, timeZone } = await caller().plans.stopDetails({ planId: 'plan-1' });
     assert.equal(timeZone, 'America/New_York');
-    assert.deepEqual(stops.map((stop) => stop.itemId), ['item-1', 'item-2'], 'rooms and cancelled stops are skipped');
+    assert.deepEqual(stops.map((stop) => [stop.itemId, stop.placeId]), [['item-1', 'ChIJ_listed'], ['item-2', 'ChIJ_site']],
+      'older clients require a string placeId on every returned row, even when a shared plan also has a manual stop');
     const [grill, bar] = stops;
     assert.equal(grill.photoUrl, 'https://api.bytspot.app/places/photo?p=ChIJ_listed');
     assert.equal(grill.rating, 4.6);
@@ -993,7 +997,10 @@ test('each place on a Plan shows its photo, whether it is open then, and how to 
     assert.equal(grill.booking?.url, 'https://resy.com/cities/atl/grill?seats=4&date=2026-12-11');
     assert.equal(bar.openAtStop?.open, false, 'midnight is past closing');
     assert.deepEqual(bar.booking, { kind: 'website', label: 'Visit website', url: 'https://site.example/' });
-    await assert.rejects(() => stranger().plans.stopDetails({ planId: 'plan-1' }), { code: 'NOT_FOUND' });
+    const current = await caller().plans.stopDetails({ planId: 'plan-1', includeManualListings: true });
+    assert.deepEqual(current.stops.map(stop => stop.itemId), ['manual', 'item-1', 'item-2']);
+    assert.equal(current.stops[0].booking?.kind, 'provider');
+    await assert.rejects(() => stranger().plans.stopDetails({ planId: 'plan-1', includeManualListings: true }), { code: 'NOT_FOUND' });
   } finally {
     restoreHours(); restoreResolvers(); restoreLinks();
   }
@@ -1335,7 +1342,7 @@ function selectionStore(initialPlan: ReturnType<typeof planFixture> | null = nul
     const staged = structuredClone(store.state);
     let writes = 0;
     const tx = {
-      coffeeSpot, party, user, coffeeReservation, partyGuest,
+      coffeeSpot, party, user, coffeeReservation, partyGuest, venue: db.venue,
       plan: {
         findUnique: async () => staged.plan,
         update: async ({ data }: any) => { assert.ok(staged.plan); Object.assign(staged.plan, data); return staged.plan; },
@@ -1377,6 +1384,181 @@ function selectionStore(initialPlan: ReturnType<typeof planFixture> | null = nul
   };
   return store;
 }
+
+const listedSelection = { sourceKind: 'listedPlace' as const, sourceId: 'listed-1' };
+function listedVenue(overrides: Record<string, unknown> = {}) {
+  return { id: 'listed-1', name: 'Corner Cafe', category: 'cafe', address: '12 West St', lat: 33.75, lng: -84.38,
+    listedAt: new Date(), discoverable: true, onlineOnly: false, googlePlaceId: null, website: null,
+    controlledAt: null, media: [], menuLocation: null, photoProvenance: 'borrowed', imageUrl: 'https://photo.example/borrowed',
+    bookingProvider: 'resy', bookingUrl: 'https://resy.com/cities/atl/corner', bookingCheckedAt: new Date(), bookingExpiresAt: null,
+    ...overrides };
+}
+
+test('listed catalog is authenticated, filters before limiting and returns only guest fields in rank order', async (t) => {
+  const ids = ['listed-1', 'online', 'hidden', 'unlisted'].map(id => ({ id }));
+  const search = '50% main_st';
+  let queries = 0;
+  const queryRaw = db.$queryRaw;
+  t.after(() => { db.$queryRaw = queryRaw; });
+  (db as any).$queryRaw = async (q: Prisma.Sql) => {
+    queries++;
+    assert.ok(!q.text.includes(search) && q.values.includes(search), 'literal text is a bound parameter');
+    assert.match(q.text, /listed_at IS NOT NULL AND discoverable/);
+    assert.match(q.text, /NOT online_only AND strpos\(lower\(address\)/);
+    assert.match(q.text, /ORDER BY .*CASE WHEN NOT online_only THEN[\s\S]+DESC NULLS LAST,[\s\S]+LIMIT 50/);
+    assert.ok(q.values.includes('cafe') && !q.values.includes('restaurant'));
+    return ids;
+  };
+  const raw = [listedVenue({ id: 'hidden', discoverable: false }), listedVenue({ id: 'unlisted', listedAt: null }),
+    listedVenue({ id: 'online', onlineOnly: true, bookingCheckedAt: new Date(0) }),
+    listedVenue({ imageUrl: 'https://photo.example/owned', photoProvenance: 'bytspot_owned' })];
+  (db.venue as any).findMany = async ({ where }: any) => {
+    assert.deepEqual(where, { discoverable: true, listedAt: { not: null }, id: { in: ids.map(r => r.id) } });
+    return raw;
+  };
+  await assert.rejects(createCaller({ user: null, clientRateLimitKey: 'anon' }).plans.listedStops({}), { code: 'UNAUTHORIZED' });
+  for (const input of [{ latitude: 0 }, { longitude: 0 }, { latitude: 91, longitude: 0 }]) {
+    await assert.rejects(caller().plans.listedStops(input), { code: 'BAD_REQUEST' });
+  }
+  const { offerings } = await caller().plans.listedStops({ category: 'coffee', latitude: 33, longitude: -84, query: search });
+  assert.equal(queries, 1);
+  assert.deepEqual(JSON.parse(JSON.stringify(offerings)), [
+    { id: 'listedPlace:listed-1', sourceKind: 'listedPlace', sourceId: 'listed-1', category: 'coffee', title: 'Corner Cafe',
+      subtitle: '12 West St', capability: 'details', bookingProviderLabel: 'Resy', coverURL: 'https://photo.example/owned', latitude: 33.75, longitude: -84.38 },
+    { id: 'listedPlace:online', sourceKind: 'listedPlace', sourceId: 'online', category: 'coffee', title: 'Corner Cafe', capability: 'details' },
+  ]);
+  for (const [rawCategory, need] of [['restaurant', 'dining'], ['catering', 'dining'], ['tea_house', 'coffee'], ['lodging', 'stay'],
+    ['retreat', 'stay'], ['parking', 'parking'], ['stall', 'parking'], ['club', 'nightlife'], ['wine_bar', 'nightlife']]) {
+    assert.equal(listedStopNeed(rawCategory), need);
+    assert.ok(listedStopCategoryTerms(need).includes(rawCategory));
+  }
+});
+
+test('listing selection revalidates visibility inside the batch and writes only a details reference in requested order', async () => {
+  const store = selectionStore();
+  const input = { ...selectedCreate, bookableSelections: [coffeeSelection, listedSelection, partySelection] };
+  for (const denied of [{ listedAt: null }, { discoverable: false }]) {
+    (db.venue as any).findMany = async () => [listedVenue(denied)];
+    await assert.rejects(caller().plans.createWithBookables(input), { code: 'NOT_FOUND' });
+    assert.equal(store.state.plan, null);
+    assert.deepEqual(store.state.snapshots, []);
+  }
+  (db.venue as any).findMany = async ({ where }: any) => {
+    assert.deepEqual(where, { discoverable: true, listedAt: { not: null }, id: { in: ['listed-1'] } });
+    return [listedVenue()];
+  };
+  await caller().plans.createWithBookables(input);
+  const state = structuredClone(store.state);
+  assert.deepEqual(state.plan!.items.map(i => [i.selectionKey, i.position]), [['coffeeSpot:spot-1', 0], ['listedPlace:listed-1', 1], ['party:party-1', 2]]);
+  const item = state.plan!.items[1];
+  assert.deepEqual([item.title, item.needKind, item.capability, item.status, item.venueId, item.placeId, item.coffeeReservationId, item.partyId, item.offerId ?? null],
+    ['Corner Cafe', 'coffee', 'details', 'available', 'listed-1', null, null, null, null]);
+  assert.equal(itemIsBooked(item), false);
+  assert.deepEqual(state.snapshots[1].fulfillment, { venueId: 'listed-1' });
+  await caller().plans.createWithBookables(input);
+  assert.deepEqual(await caller().plans.addBookables({ planId: 'plan-1', bookableSelections: [listedSelection] }), { ids: [item.id] });
+  assert.deepEqual(store.state, state);
+  await assert.rejects(guest().plans.addBookables({ planId: 'plan-1', bookableSelections: [listedSelection] }), { code: 'NOT_FOUND' });
+  (db.venue as any).findMany = async () => [];
+  await assert.rejects(caller().plans.addBookables({ planId: 'plan-1', bookableSelections: [coffeeSelection, listedSelection] }), { code: 'NOT_FOUND' });
+  assert.deepEqual(store.state, state);
+});
+
+test('listed picker adopts a legacy place attach without adopting a room at the same venue or changing its guest report', async () => {
+  const at = new Date();
+  const store = selectionStore(planFixture({ items: [
+    { id: 'room', partyId: 'party', venueId: 'listed-1', position: 0 },
+    { id: 'old', venueId: null, selectionKey: null, placeId: 'ChIJ_cafe', capability: 'details', status: 'available', position: 1, guestBookedFor: at, arrivesAt: at },
+  ] }));
+  (db.venue as any).findMany = async () => [listedVenue({ googlePlaceId: 'places/ChIJ_cafe' })];
+  const add = () => caller().plans.addBookables({ planId: 'plan-1', bookableSelections: [listedSelection] });
+  assert.deepEqual(await add(), { ids: ['old'] });
+  const old = store.state.plan!.items[1];
+  assert.deepEqual([old.id, old.venueId, old.title, old.placeId, old.selectionKey, old.position, old.guestBookedFor, old.arrivesAt],
+    ['old', 'listed-1', 'Corner Cafe', 'ChIJ_cafe', 'listedPlace:listed-1', 1, at, at]);
+  const restore = usePlaceLocationResolverForTest(async () => null);
+  try {
+    assert.equal((await caller().plans.attach({ planId: 'plan-1', needKind: 'dining', title: 'Old client', placeId: 'ChIJ_cafe' })).id, 'old');
+  } finally { restore(); }
+  assert.equal(store.state.plan!.items.length, 2);
+  store.state.plan!.items[1].status = 'cancelled';
+  assert.deepEqual(await add(), { ids: ['old'] });
+  assert.equal(store.state.plan!.items[1].status, 'cancelled');
+  assert.equal(store.state.snapshots.length, 1);
+});
+
+test('manual and Google listed stops use current guest links, safe contact fallbacks and walk-in destinations only', async () => {
+  // A cached Google link must not override the current venue row after an admin pulls it.
+  const restoreLinks = useTableBookingLinksForTest([{ placeId: 'ChIJ_cafe', provider: 'resy', url: 'https://resy.com/old' }]);
+  const googleCalls: string[] = [];
+  const restoreGoogle = useStopDetailResolversForTest({
+    cardFacts: async placeId => { googleCalls.push(placeId); return { placeId, photoUrl: null, rating: 4.5, price: null }; },
+    contact: async placeId => { googleCalls.push(placeId); return { website: null, phone: '+14045550111' }; },
+  });
+  const restoreHours = usePlaceHoursResolverForTest(async placeId => { googleCalls.push(placeId); return null; });
+  let written: any;
+  planItem.update = async ({ data }: any) => { written = data; return data; };
+  const read = async (overrides: Record<string, unknown>) => {
+    const venue = listedVenue(overrides);
+    const item = { id: 'stop', selectionKey: 'listedPlace:listed-1', venueId: 'listed-1', venue, placeId: venue.googlePlaceId,
+      capability: 'details', title: venue.name, needKind: 'coffee', status: 'available',
+      // Even a legacy saved point must not escape if the venue is hidden or online.
+      placeName: 'Former address', placeLat: 11, placeLng: 22, placeResolvedAt: new Date() };
+    plan.findUnique = async () => planFixture({ latitude: null, longitude: null, items: [item] });
+    const planId = 'plan-1';
+    const [planResult, details] = await Promise.all([guest().plans.get({ planId }), guest().plans.stopDetails({ planId, includeManualListings: true })]);
+    return { item: planResult.items[0], detail: details.stops[0] };
+  };
+  const report = () => caller().plans.reportTableBooking({ planId: 'plan-1', itemId: 'stop', booked: true });
+  try {
+    const manual = await read({});
+    assert.deepEqual(manual.item.destination, { name: 'Corner Cafe', address: '12 West St', lat: 33.75, lng: -84.38 });
+    assert.equal(manual.item.tableBooking?.label, 'Resy');
+    assert.equal(manual.item.booked, false);
+    assert.equal(manual.detail.placeId, null);
+    assert.equal(manual.detail.booking?.kind, 'provider');
+    assert.equal(manual.detail.booking?.url, 'https://resy.com/cities/atl/corner?seats=4');
+    await report();
+    assert.ok(written.guestBookedAt instanceof Date);
+    assert.deepEqual(Object.keys(written).sort(), ['arrivesAt', 'guestBookedAt', 'guestBookedFor']);
+    const online = await read({ onlineOnly: true, website: 'https://corner.example', bookingUrl: null });
+    assert.equal(online.item.destination, null);
+    assert.deepEqual(online.detail.booking, { kind: 'website', label: 'Visit website', url: 'https://corner.example/' });
+    await assert.rejects(report(), { code: 'BAD_REQUEST' });
+    for (const denied of [{ bookingCheckedAt: new Date(0) }, { bookingExpiresAt: new Date(0) },
+      { bookingProvider: 'blade', bookingUrl: 'https://www.blade.com/flights' }, { bookingUrl: 'https://foreign.example' }]) {
+      const stale = await read({ website: denied.bookingUrl ?? 'https://resy.com/cities/atl/corner', ...denied });
+      assert.equal(stale.item.tableBooking, null);
+      assert.equal(stale.detail.booking, null, 'a withdrawn or invalid handoff cannot return as a website');
+      await assert.rejects(report(), { code: 'BAD_REQUEST' });
+    }
+    const location = { state: 'ACTIVE', phone: '+1 (404) 555-0123', website: null, seller: { state: 'ACTIVE', videoHostingAt: null }, media: [] };
+    const phone = await read({ controlledAt: new Date(), menuLocation: location, bookingUrl: null, website: 'javascript:void(0)' });
+    assert.deepEqual(phone.detail.booking, { kind: 'phone', label: 'Call', url: 'tel:+14045550123' });
+    assert.equal((await read({ menuLocation: location, bookingUrl: null })).detail.booking, null, 'no vendor phone for an uncontrolled listing');
+    const unsafe = await read({ website: 'https://127.0.0.1/private', bookingUrl: null,
+      imageUrl: 'https://localhost/cover', photoProvenance: 'bytspot_owned' });
+    assert.equal(unsafe.detail.booking, null);
+    assert.equal(unsafe.detail.photoUrl, null);
+    const media = [{ id: 'team-cover', kind: 'cover', position: 0 }];
+    assert.equal((await read({ media })).detail.photoUrl, null, 'team media stays hidden until the venue is controlled');
+    assert.match((await read({ media, controlledAt: new Date() })).detail.photoUrl!, /\/media\/venue\/team-cover$/);
+    assert.deepEqual(googleCalls, [], 'a manual stop must never issue Google lookups');
+    const backed = await read({ googlePlaceId: 'ChIJ_cafe', bookingUrl: null });
+    assert.equal(backed.item.tableBooking, null);
+    assert.equal(backed.detail.placeId, 'ChIJ_cafe');
+    assert.equal(backed.detail.rating, 4.5);
+    assert.equal(backed.detail.booking?.url, 'tel:+14045550111');
+    for (const denied of [{ discoverable: false }, { listedAt: null }]) {
+      const hidden = await read({ googlePlaceId: 'ChIJ_cafe', ...denied });
+      assert.equal(hidden.item.destination, null);
+      assert.equal(hidden.item.placeId, null);
+      assert.equal(hidden.item.tableBooking, null);
+      assert.equal(hidden.detail, undefined);
+      await assert.rejects(report(), { code: 'BAD_REQUEST' });
+    }
+  } finally { restoreLinks(); restoreGoogle(); restoreHours(); }
+});
 
 test('bookables returns stable raw identities and capabilities, not projected or reserved inventory', async () => {
   const store = selectionStore();

@@ -88,7 +88,7 @@ export function linkedVendorFacts(
     state: string;
     phone: string | null;
     website: string | null;
-    seller: { state: string; legalName: string | null };
+    seller: { state: string; legalName?: string | null };
     media: VenueMediaRow[];
   } | null | undefined,
 ): { vendorName: string | null; phone: string | null; websiteUrl: string | null; menuUrl: string | null } | null {

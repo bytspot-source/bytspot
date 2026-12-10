@@ -7,7 +7,7 @@ import { db } from '../lib/db';
 import { blockedUserIds, isBlockedBetween } from '../services/safety';
 import { serializableTransaction, serializableTransactionWithRetry } from '../lib/transactions';
 import { membershipTierRank, meetsRequiredMembershipTier } from '../lib/membershipTier';
-import { bookableCreateData, capabilityForAccessMode, coffeeToBookableSnapshot, partyToBookableSnapshot, type BookableSnapshot } from '../services/bookableProjection';
+import { bookableCreateData, capabilityForAccessMode, coffeeToBookableSnapshot, listedPlaceToBookableSnapshot, partyToBookableSnapshot, type BookableSnapshot } from '../services/bookableProjection';
 import { rankPrimePath } from '../services/primePath';
 import { hostDiscoveryTags } from '../services/hostTaxonomy';
 import { candidatesFromPlan, candidatesFromDiscovery, dayPartForNeed, discoverablePartyWhere, filterDiscoverableParties, partySessionPriceFloors, type PartyFacts, type PlanItemFacts, type PrimePathTiming, type DiscoverablePartyFacts } from '../services/primePathCandidates';
@@ -15,6 +15,9 @@ import { latestCrowdByVenue } from '../services/latestCrowd';
 import { boundingBoxWhere } from '../services/geoBox';
 import { legsForPlan, sequenceForAppend, type PlanLegSource } from '../services/planLegs';
 import { stampForPlanItem } from '../services/planStops';
+import { listedBooking, listedCover, listedStopsInput, listedVenueSelect, listPlanStops, planVenueSelect, publicListing, publicListingWhere, stopContact, type ListedVenue } from '../services/planListedStops';
+import { listedStopNeed } from '../services/discoveryTaxonomy';
+import { googleIdentity } from '../services/conciergeDiscovery';
 import { derivePlanHeadcount } from '../services/planHeadcount';
 import { planFeasibility } from '../services/planFeasibility';
 import { buildItinerary, openAt, type ItineraryStopInput, type TimeSource } from '../services/itinerary';
@@ -174,6 +177,8 @@ const destinationSpotSelect = { name: true, latitude: true, longitude: true } as
 export type PlanItemDestination = { name: string; address: string | null; lat: number; lng: number };
 
 type DestinationSources = {
+  selectionKey?: string | null;
+  venue?: Pick<ListedVenue, 'id' | 'listedAt' | 'discoverable' | 'onlineOnly' | 'name' | 'address' | 'lat' | 'lng'> | null;
   offer?: { location: { label: string; address: string | null; lat: number; lng: number } } | null;
   coffeeSpot?: { name: string; latitude: number | null; longitude: number | null } | null;
   coffeeReservation?: { spot?: { name: string; latitude: number | null; longitude: number | null } | null } | null;
@@ -236,6 +241,12 @@ export function itemDestination(item: DestinationSources, now: Date = new Date()
     const venue = party.arrivalVenue;
     return { name: venue.name, address: venue.address, lat: venue.lat, lng: venue.lng };
   }
+  if (item.venue?.onlineOnly) return null;
+  if (isListedSelection(item)) {
+    const v = item.venue;
+    return v && publicListing(v)
+      ? { name: v.name, address: v.address || null, lat: v.lat, lng: v.lng } : null;
+  }
   // A place reference, as the server resolved it. Never a client-supplied point.
   if (item.placeName && item.placeLat != null && item.placeLng != null && item.placeResolvedAt
     && now.getTime() - item.placeResolvedAt.getTime() >= 0
@@ -267,6 +278,7 @@ const planInclude = {
       },
       // Where each item is, for "Get there". Only a point and a label.
       coffeeSpot: { select: destinationSpotSelect },
+      venue: { select: planVenueSelect },
       offer: { select: { location: { select: { label: true, address: true, lat: true, lng: true } } } },
       party: {
         select: {
@@ -279,7 +291,38 @@ const planInclude = {
   },
 } satisfies Prisma.PlanInclude;
 
+// Load curated media and public business contacts only for endpoints that
+// actually use them, not on every Plan open or inside every write transaction.
+const stopDetailsInclude = { ...planInclude, items: { ...planInclude.items,
+  include: { ...planInclude.items.include, venue: { select: listedVenueSelect } },
+} } satisfies Prisma.PlanInclude;
+
 type LoadedPlan = Prisma.PlanGetPayload<{ include: typeof planInclude }>;
+type LoadedItem = LoadedPlan['items'][number];
+
+function isListedSelection(item: { selectionKey?: string | null }) {
+  return item.selectionKey?.startsWith('listedPlace:') === true;
+}
+
+// venueId also stamps rooms/offers for forecasting. Never expose the venue
+// behind those items (in particular an after-approval room) as a place stop.
+function isPlaceReference(item: LoadedItem) {
+  return !item.partyId && !item.offerId && !item.coffeeReservationId && !item.coffeeSpotId;
+}
+
+function stopVenue<T extends LoadedItem>(item: T): T['venue'] | null {
+  return isPlaceReference(item) && (isListedSelection(item) || item.placeId) && publicListing(item.venue) ? item.venue : null;
+}
+
+function stopPlaceId(item: LoadedItem): string | null {
+  if (!isPlaceReference(item)) return null;
+  return googleIdentity(isListedSelection(item) ? stopVenue(item)?.googlePlaceId ?? null : item.placeId);
+}
+
+function stopTableLink(item: LoadedItem) {
+  const venue = stopVenue(item);
+  return venue ? listedBooking(venue) : tableBookingLinkFor(stopPlaceId(item));
+}
 
 /** A place reference's point while Google's 30-day storage window is open. */
 function placeWithinTtl(item: DestinationSources, now: Date): { lat: number; lng: number } | null {
@@ -341,7 +384,7 @@ async function planLegSources(live: LoadedPlan['items'], now: Date = new Date())
       } : null,
       offer: (item.offerId && offerMap.get(item.offerId)) || null,
       coffeeSpot: spot ? { latitude: spot.latitude, longitude: spot.longitude } : null,
-      place: placeWithinTtl(item, now),
+      place: isListedSelection(item) ? itemDestination(item, now) : item.venue?.onlineOnly ? null : placeWithinTtl(item, now),
       guestBookedFor: item.guestBookedAt ? item.guestBookedFor : null,
     };
   });
@@ -461,8 +504,8 @@ function serializePlan(plan: LoadedPlan, now: Date, viewerUserId: string,
       destination: itemDestination(item, now),
       // A listed OpenTable or Resy handoff for a reference item, joined on read
       // so a pulled link leaves every Plan at once.
-      tableBooking: tableBookingLinkFor(item.placeId),
-      placeId: item.placeId ?? null,
+      tableBooking: stopTableLink(item),
+      placeId: stopPlaceId(item),
       /** The accepted Bytspot offer behind a booked item, so the guest can cancel it. */
       offerId: item.offerId ?? null,
       // The guest's own word that they booked it there. Deliberately apart from
@@ -504,18 +547,24 @@ type TxClient = Prisma.TransactionClient | typeof db;
  * Removal ends access; declining does not. Someone who said no should still be
  * able to see the Plan and change their mind.
  */
-async function loadPlanForParticipant(planId: string, userId: string, tx: TxClient = db): Promise<LoadedPlan> {
-  const plan = await tx.plan.findUnique({ where: { id: planId }, include: planInclude });
+function forParticipant<T extends LoadedPlan>(plan: T | null, userId: string): T {
   if (!plan || plan.deletedAt) throw planNotFound();
   const seat = plan.participants.find((p) => p.userId === userId);
   if (!seat || seat.status === 'removed') throw planNotFound();
   return plan;
 }
 
-async function loadPlanForCreator(planId: string, userId: string, tx: TxClient = db): Promise<LoadedPlan> {
-  const plan = await tx.plan.findUnique({ where: { id: planId }, include: planInclude });
+function forCreator<T extends LoadedPlan>(plan: T | null, userId: string): T {
   if (!plan || plan.deletedAt || plan.creatorUserId !== userId) throw planNotFound();
   return plan;
+}
+
+async function loadPlanForParticipant(planId: string, userId: string, tx: TxClient = db) {
+  return forParticipant(await tx.plan.findUnique({ where: { id: planId }, include: planInclude }), userId);
+}
+
+async function loadPlanForCreator(planId: string, userId: string, tx: TxClient = db) {
+  return forCreator(await tx.plan.findUnique({ where: { id: planId }, include: planInclude }), userId);
 }
 
 function isPlanOver(plan: { startsAt: Date | null; endsAt: Date | null }, now: Date): boolean {
@@ -639,7 +688,7 @@ const createPlanInput = z.object({
   needs: z.array(z.string().trim().min(1).max(40)).max(12).default([]),
 });
 const bookableSelectionsInput = z.array(z.object({
-  sourceKind: z.enum(['coffeeSpot', 'party']),
+  sourceKind: z.enum(['coffeeSpot', 'party', 'listedPlace']),
   sourceId: z.string().trim().min(1).max(128),
 }).strict()).max(12).refine(
   (selections) => new Set(selections.map((s) => `${s.sourceKind}:${s.sourceId}`)).size === selections.length,
@@ -729,12 +778,22 @@ async function publicBookableParties(client: TxClient, userId: string, now: Date
 async function resolveBookableSelections(client: TxClient, userId: string, selections: BookableSelection[], now: Date) {
   const coffeeIds = selections.filter((s) => s.sourceKind === 'coffeeSpot').map((s) => s.sourceId);
   const partyIds = selections.filter((s) => s.sourceKind === 'party').map((s) => s.sourceId);
-  const [spots, parties] = await Promise.all([
+  const venueIds = selections.filter((s) => s.sourceKind === 'listedPlace').map((s) => s.sourceId);
+  const [spots, parties, venues] = await Promise.all([
     coffeeIds.length ? client.coffeeSpot.findMany({ where: { id: { in: coffeeIds }, active: true }, select: { id: true, name: true, active: true }, take: 12 }) : [],
     partyIds.length ? publicBookableParties(client, userId, now, partyIds) : [],
+    venueIds.length ? client.venue.findMany({ where: { ...publicListingWhere, id: { in: venueIds } },
+      select: { id: true, name: true, category: true, googlePlaceId: true, listedAt: true, discoverable: true } }) : [],
   ]);
   return selections.map((selection) => {
     const selectionKey = selectionKeyFor(selection);
+    if (selection.sourceKind === 'listedPlace') {
+      const venue = venues.find(v => v.id === selection.sourceId && publicListing(v));
+      if (!venue) throw new TRPCError({ code: 'NOT_FOUND', message: 'That offering is not available.' });
+      return { selectionKey, needKind: listedStopNeed(venue.category), title: venue.name, capability: 'details' as const,
+        partyId: null, coffeeSpotId: null, placeId: googleIdentity(venue.googlePlaceId), ...stampForPlanItem({ placeVenueId: venue.id }),
+        snapshot: listedPlaceToBookableSnapshot(venue) };
+    }
     if (selection.sourceKind === 'coffeeSpot') {
       const spot = spots.find((s) => s.id === selection.sourceId && s.active);
       if (!spot) throw new TRPCError({ code: 'NOT_FOUND', message: 'That offering is not available.' });
@@ -770,14 +829,28 @@ async function insertBookableSelections(client: TxClient, planId: string,
   for (const { snapshot, ...supply } of supplies) {
     // Include pre-picker attaches: a NULL/old selection key must not cause a
     // second item for the same party or already-linked coffee spot.
+    const listed = 'placeId' in supply;
     const matches = existing.filter((item) => item.selectionKey === supply.selectionKey
+      || (listed && isPlaceReference(item) && (item.venueId === supply.venueId || (supply.placeId && item.placeId === supply.placeId)))
       || (supply.partyId !== null && item.partyId === supply.partyId)
       || (supply.coffeeSpotId !== null && (item.coffeeSpotId === supply.coffeeSpotId
         || item.coffeeReservation?.coffeeSpotId === supply.coffeeSpotId)));
     if (matches.length > 1) throw new TRPCError({ code: 'CONFLICT', message: 'This offering has multiple existing items. Resolve them before adding it.' });
     const previous = matches[0];
     // Keep cancelled history too: a delayed retry must never revive a detach.
-    if (previous) { ids.push(previous.id); continue; }
+    if (previous) {
+      if (listed && previous.status !== 'cancelled' && previous.selectionKey !== supply.selectionKey) {
+        // Adopt an older attach in place (including its position and any guest
+        // report). A non-null picker key requires a snapshot in the database.
+        if (!previous.bookableId) await client.bookable.create({ data: bookableCreateData(snapshot) });
+        await client.planItem.update({ where: { id: previous.id }, data: {
+          selectionKey: supply.selectionKey, title: supply.title, needKind: supply.needKind, venueId: supply.venueId,
+          placeId: supply.placeId, bookableId: previous.bookableId ?? snapshot.id,
+        } });
+      }
+      ids.push(previous.id);
+      continue;
+    }
     await client.bookable.create({ data: bookableCreateData(snapshot) });
     const item = await client.planItem.create({ data: {
       planId, ...supply, bookableId: snapshot.id, status: 'available', position: position++,
@@ -795,6 +868,11 @@ function primeTiming(plan: { startsAt: Date | null; endsAt: Date | null }, now: 
 }
 
 export const planRouter = router({
+  listedStops: protectedProcedure
+    .use(rateLimitMiddleware({ windowMs: 60_000, max: 90, label: 'plan-listed-stops' }))
+    .input(listedStopsInput)
+    .query(({ input }) => listPlanStops(input)),
+
   bookables: protectedProcedure
     // Accept catalog/native category strings without treating templates as stock.
     // Categories without a real supply adapter (including unknown ones) are empty.
@@ -1031,8 +1109,7 @@ export const planRouter = router({
         });
       }
       const sources = await planLegSources(live);
-      const placeIds = [...new Set(live.flatMap((item) =>
-        item.placeId && !item.partyId && !item.offerId ? [item.placeId] : []))].slice(0, ITINERARY_MAX_HOURS_LOOKUPS);
+      const placeIds = [...new Set(live.map(stopPlaceId).filter((id): id is string => !!id))].slice(0, ITINERARY_MAX_HOURS_LOOKUPS);
       const hours = new Map(await Promise.all(placeIds.map(async (placeId) =>
         [placeId, await placeHoursResolver(placeId)] as const)));
       const itemById = new Map(live.map((item) => [item.id, item]));
@@ -1044,7 +1121,7 @@ export const planRouter = router({
         const timeSource: TimeSource | null = source.offer?.startsAt ? 'offer'
           : source.party?.startsAt ? 'party'
             : source.guestBookedFor ? 'guestBooking' : null;
-        return { leg, timeSource, hours: item.placeId ? hours.get(item.placeId) ?? null : null };
+        return { leg, timeSource, hours: hours.get(stopPlaceId(item) ?? '') ?? null };
       });
       const timeZone = await areaTimeZone({ lat: plan.latitude, lng: plan.longitude });
       return buildItinerary(stops, { startsAt: plan.startsAt, endsAt: plan.endsAt, timeZone });
@@ -1058,31 +1135,38 @@ export const planRouter = router({
    */
   stopDetails: protectedProcedure
     .use(rateLimitMiddleware({ windowMs: 60_000, max: 30, label: 'plan-stop-details' }))
-    .input(z.object({ planId: z.string().min(1) }))
+    .input(z.object({ planId: z.string().min(1), includeManualListings: z.boolean().optional() }))
     .query(async ({ ctx, input }) => {
       const now = new Date();
-      const plan = await loadPlanForParticipant(input.planId, ctx.user.userId);
-      const places = plan.items
-        .filter((item) => item.status !== 'cancelled' && item.placeId && !item.partyId && !item.offerId)
-        .slice(0, ITINERARY_MAX_HOURS_LOOKUPS);
+      const plan = forParticipant(await db.plan.findUnique({ where: { id: input.planId }, include: stopDetailsInclude }), ctx.user.userId);
+      // Through iOS 1.1.27, one null placeId prevents decoding details for every stop.
+      const references = plan.items.filter(item => item.status !== 'cancelled' && (stopPlaceId(item) || (input.includeManualListings && stopVenue(item))));
+      const googleItems = new Set(references.filter(stopPlaceId).slice(0, ITINERARY_MAX_HOURS_LOOKUPS).map(item => item.id));
+      // Listed venues already have local handoff facts. Don't lose them just
+      // because earlier stops used up the separate budget for Google lookups.
+      const places = references.filter(item => isListedSelection(item) || googleItems.has(item.id)).slice(0, FEASIBILITY_MAX_ITEMS);
       if (places.length === 0) return { stops: [], timeZone: null };
       await ensureTableBookingLinks();
       const firstPoint = places.map((item) => itemDestination(item, now)).find(Boolean) ?? null;
       const timeZone = await areaTimeZone(plan.latitude !== null ? { lat: plan.latitude, lng: plan.longitude } : firstPoint)
         ?? 'America/New_York';
       const stops = await Promise.all(places.map(async (item) => {
-        const placeId = item.placeId!.replace(/^places\//, '');
-        const [facts, hours, contact] = await Promise.all([
-          cardFactsResolver(placeId), placeHoursResolver(placeId), placeContactResolver(placeId),
+        const placeId = stopPlaceId(item);
+        const venue = stopVenue(item);
+        const listed = stopTableLink(item);
+        const lookup = googleItems.has(item.id) ? placeId : null;
+        const [facts, hours, google] = await Promise.all([
+          lookup ? cardFactsResolver(lookup) : null, lookup ? placeHoursResolver(lookup) : null,
+          lookup && !listed ? placeContactResolver(lookup) : null,
         ]);
+        const contact = stopContact(venue, google);
         const at = item.guestBookedFor ?? item.arrivesAt ?? plan.startsAt ?? null;
-        const listed = tableBookingLinkFor(placeId);
         return {
           itemId: item.id,
           placeId,
-          photoUrl: facts.photoUrl,
-          rating: facts.rating,
-          price: facts.price,
+          photoUrl: (venue && listedCover(venue)) ?? facts?.photoUrl ?? null,
+          rating: facts?.rating ?? null,
+          price: facts?.price ?? null,
           // At the stop's own time when the Plan has one; otherwise unknown, never "now".
           openAtStop: at ? { at: at.toISOString(), open: openAt(hours, at, timeZone) } : null,
           booking: stopBooking({
@@ -1664,7 +1748,8 @@ export const planRouter = router({
       const selectionKey = supply.reservationCoffeeSpotId
         ? `coffeeSpot:${supply.reservationCoffeeSpotId}` : partyId ? `party:${partyId}` : null;
       const matches = plan.items.filter((item) =>
-        (coffeeReservationId !== null && item.coffeeReservationId === coffeeReservationId)
+        (input.placeId && isListedSelection(item) && isPlaceReference(item) && item.placeId === input.placeId)
+        || (coffeeReservationId !== null && item.coffeeReservationId === coffeeReservationId)
         || (partyId !== null && item.partyId === partyId)
         || (selectionKey !== null && item.selectionKey === selectionKey)
         || (supply.reservationCoffeeSpotId != null && (item.coffeeSpotId === supply.reservationCoffeeSpotId
@@ -1673,7 +1758,8 @@ export const planRouter = router({
       const previous = matches[0];
       if (previous) {
         // Exact retries return history unchanged, including cancelled rows.
-        if ((coffeeReservationId && previous.coffeeReservationId === coffeeReservationId)
+        if ((input.placeId && previous.placeId === input.placeId)
+          || (coffeeReservationId && previous.coffeeReservationId === coffeeReservationId)
           || (partyId && previous.partyId === partyId)) {
           return { id: previous.id, capability: previous.capability, status: previous.status };
         }
@@ -1857,14 +1943,16 @@ export const planRouter = router({
     }))
     .mutation(async ({ ctx, input }) => {
       const now = new Date();
-      const plan = await loadPlanForCreator(input.planId, ctx.user.userId);
+      const plan = forCreator(await db.plan.findUnique({ where: { id: input.planId }, include: stopDetailsInclude }), ctx.user.userId);
       assertPlanMutable(plan, now);
       const item = plan.items.find((candidate) => candidate.id === input.itemId);
       if (!item || item.status === 'cancelled') throw new TRPCError({ code: 'NOT_FOUND', message: 'That item is not on this Plan.' });
       await ensureTableBookingLinks();
-      const placeId = item.placeId?.replace(/^places\//, '') ?? null;
-      const website = placeId && !tableBookingLinkFor(placeId) ? (await placeContactResolver(placeId)).website : null;
-      if (!placeId || (!tableBookingLinkFor(placeId) && !(website && providerForUrl(website)))) {
+      const placeId = stopPlaceId(item);
+      const venue = stopVenue(item);
+      const listed = stopTableLink(item);
+      const { website } = stopContact(venue, placeId && !listed ? await placeContactResolver(placeId) : null);
+      if (!listed && !(website && providerForUrl(website))) {
         throw new TRPCError({ code: 'BAD_REQUEST', message: 'Only a place with a booking link can be marked booked here.' });
       }
       // A place reference has no supply time, so the arrival is whatever the

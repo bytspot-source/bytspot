@@ -44,6 +44,25 @@ const GOOGLE_CATEGORIES: Readonly<Record<string, string>> = {
   laundry: 'service', car_repair: 'service', plumber: 'service', electrician: 'service',
 };
 
+// Plan needs distinguish coffee from dining and parking from other ways to move.
+export function listedStopNeed(category: string): string {
+  const key = category.trim().toLowerCase();
+  if (['cafe', 'café', 'coffee', 'coffee_shop', 'bakery', 'tea_house'].includes(key)) return 'coffee';
+  if (['stall', 'parking', 'parking_lot', 'parking_garage'].includes(key)) return 'parking';
+  if (['gym', 'fitness', 'fitness_center'].includes(key)) return 'fitness';
+  const rail = discoveryRail(key);
+  if (rail === 'eat_drink') return 'dining';
+  if (rail === 'move') return 'automotive';
+  if (rail === 'shop_style') return 'shopping';
+  return rail;
+}
+
+/** Exact catalog spellings for a Plan need; Google *_restaurant also means dining. */
+export function listedStopCategoryTerms(need: string): string[] {
+  return [...new Set([...DISCOVERY_RAILS, ...Object.keys(DISCOVERY_ALIASES), ...Object.keys(GOOGLE_CATEGORIES), 'parking_garage'])]
+    .filter((key) => listedStopNeed(key) === need);
+}
+
 export function discoveryRail(category: string | null | undefined): DiscoveryRail {
   const key = (category ?? '').trim().toLowerCase();
   if ((DISCOVERY_RAILS as readonly string[]).includes(key)) return key as DiscoveryRail;

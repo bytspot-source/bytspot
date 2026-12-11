@@ -1,9 +1,11 @@
 import { Prisma } from '@prisma/client';
 import { z } from 'zod';
 import { db } from '../lib/db';
+import { nearbySearchCore, textSearchCore, type MappedPlace } from '../trpc/placesRouter';
 import { AVIATION_BOOKING_PROVIDERS, BOOKING_PROVIDERS, bookingUrlError, providerForUrl } from './bookingProviders';
 import { listedStopCategoryTerms, listedStopNeed } from './discoveryTaxonomy';
-import { conciergeWebsiteURL } from './conciergeDiscovery';
+import { conciergeWebsiteURL, googleIdentity } from './conciergeDiscovery';
+import { EARTH_RADIUS_MILES } from './geoBox';
 import { tableBookingLinkFrom } from './tableBookingLinks';
 import { curatedVenueMedia, linkedVendorFacts, linkedVendorMedia } from './venueMedia';
 import { pinPhotoUrl } from './venuePhotoProvenance';
@@ -67,10 +69,72 @@ export const listedStopsInput = z.object({
   query: z.string().trim().max(200).optional(),
   category: z.string().trim().max(40).optional(),
   latitude: z.number().min(-90).max(90).optional(), longitude: z.number().min(-180).max(180).optional(),
+  /** Also return Google places near the Plan, or matching a typed name. Older apps never ask. */
+  includePlaces: z.boolean().optional(),
 }).strict().refine(i => (i.latitude === undefined) === (i.longitude === undefined), 'Send latitude and longitude together.');
 
-export async function listPlanStops({ query, category, latitude, longitude }: z.infer<typeof listedStopsInput>) {
-  if (category && !['all', 'coffee', 'dining', 'stay', 'parking', 'nightlife'].includes(category)) return { offerings: [] };
+const LISTED_STOP_CATEGORIES = ['all', 'coffee', 'dining', 'stay', 'parking', 'nightlife'];
+
+/** How far "near the Plan" reaches. A stay is worth a longer drive than a coffee. */
+export function listedStopRadiusMiles(category?: string): number {
+  return category === 'stay' ? 50 : 25;
+}
+
+const GOOGLE_STOP_TYPES: Record<string, string[]> = {
+  all: ['bar', 'cafe', 'night_club', 'restaurant', 'tourist_attraction'],
+  dining: ['restaurant'], coffee: ['cafe', 'coffee_shop'], nightlife: ['bar', 'night_club'],
+  stay: ['lodging'], parking: ['parking'],
+};
+const GOOGLE_STOP_RESULTS = 20;
+const GOOGLE_RADIUS_LIMIT_METERS = 50_000;
+
+type PlaceSearch = { nearby: typeof nearbySearchCore; text: typeof textSearchCore };
+let placeSearchOverride: Partial<PlaceSearch> | null = null;
+const placeSearch = (): PlaceSearch => ({ nearby: nearbySearchCore, text: textSearchCore, ...placeSearchOverride });
+/** Tests only: answer Google searches without the network. Returns a restore function. */
+export function usePlanStopPlaceSearchForTest(fake: Partial<PlaceSearch>): () => void {
+  const previous = placeSearchOverride;
+  placeSearchOverride = fake;
+  return () => { placeSearchOverride = previous; };
+}
+
+function googleStop(place: MappedPlace) {
+  const id = googleIdentity(place.placeId);
+  if (id !== place.placeId || !place.name || !Number.isFinite(place.lat) || !Number.isFinite(place.lng)
+    || Math.abs(place.lat) > 90 || Math.abs(place.lng) > 180 || (place.lat === 0 && place.lng === 0)) return [];
+  return [{ id: `googlePlace:${id}`, sourceKind: 'googlePlace' as const, sourceId: id,
+    category: listedStopNeed(place.primaryType ?? place.types[0] ?? ''), title: place.name.slice(0, 120),
+    subtitle: place.address || undefined, capability: 'details' as const,
+    bookingProviderLabel: place.booking?.label, latitude: place.lat, longitude: place.lng }];
+}
+
+/** Places Bytspot hasn't listed: around the Plan, or matching a typed name anywhere. */
+async function googleStops({ query, category, latitude, longitude }: z.infer<typeof listedStopsInput>, radiusMiles: number) {
+  const anchor = latitude !== undefined && longitude !== undefined ? { lat: latitude, lng: longitude } : null;
+  const typed = query && query.length >= 2 ? query : null;
+  if (!typed && !anchor) return { places: [], placesSource: 'skipped' as const };
+  const search = placeSearch();
+  const found = typed
+    ? await search.text(typed, GOOGLE_STOP_RESULTS, anchor ?? 'none')
+    : await search.nearby({ lat: anchor!.lat, lng: anchor!.lng, radius: Math.min(GOOGLE_RADIUS_LIMIT_METERS, Math.round(radiusMiles * 1609.344)),
+      includedTypes: [...(GOOGLE_STOP_TYPES[category ?? 'all'] ?? GOOGLE_STOP_TYPES.all)].sort(), maxResults: GOOGLE_STOP_RESULTS });
+  const seen = new Set<string>();
+  const rows = found.places.flatMap(googleStop)
+    .filter(row => (!category || category === 'all' || row.category === category) && !seen.has(row.sourceId) && seen.add(row.sourceId));
+  // A place Bytspot lists appears once, as the listing with its own booking link.
+  const listed = rows.length ? await db.venue.findMany({ where: { ...publicListingWhere, googlePlaceId: { in: rows.map(r => r.sourceId) } },
+    select: { googlePlaceId: true } }) : [];
+  const listedIds = new Set(listed.map(v => v.googlePlaceId));
+  return { places: rows.filter(row => !listedIds.has(row.sourceId)), placesSource: found.source };
+}
+
+export async function listPlanStops(input: z.infer<typeof listedStopsInput>) {
+  const { query, category, latitude, longitude, includePlaces } = input;
+  const anchored = latitude !== undefined && longitude !== undefined;
+  const scope = query ? 'search' as const : anchored ? 'nearby' as const : 'all' as const;
+  const radiusMiles = listedStopRadiusMiles(category);
+  const area = { scope, radiusMiles: scope === 'nearby' ? radiusMiles : null };
+  if (category && !LISTED_STOP_CATEGORIES.includes(category)) return { offerings: [], ...area };
   const text = query ? Prisma.sql`AND (strpos(lower(name), lower(${query})) > 0
     OR (NOT online_only AND strpos(lower(address), lower(${query})) > 0))` : Prisma.empty;
   const filter = category && category !== 'all' ? Prisma.sql`AND (lower(trim(category)) IN (${Prisma.join(listedStopCategoryTerms(category))})
@@ -78,19 +142,24 @@ export async function listPlanStops({ query, category, latitude, longitude }: z.
   // Cosine of angular distance decreases from nearest to farthest, including
   // across the date line. Order every matching walk-in *before* applying the
   // limit; online businesses have no public point and tie on name instead.
-  const distance = latitude !== undefined && longitude !== undefined ? Prisma.sql`CASE WHEN NOT online_only THEN
-    sin(radians(lat)) * sin(radians(${latitude}::float8)) + cos(radians(lat)) * cos(radians(${latitude}::float8))
-    * cos(radians(lng - ${longitude}::float8)) END DESC NULLS LAST,` : Prisma.empty;
+  const nearness = anchored ? Prisma.sql`sin(radians(lat)) * sin(radians(${latitude}::float8)) + cos(radians(lat))
+    * cos(radians(${latitude}::float8)) * cos(radians(lng - ${longitude}::float8))` : null;
+  // Browsing reaches only walk-in places near the Plan. A typed name searches everywhere.
+  const within = nearness && scope === 'nearby'
+    ? Prisma.sql`AND NOT online_only AND ${nearness} >= ${Math.cos(radiusMiles / EARTH_RADIUS_MILES)}::float8` : Prisma.empty;
+  const distance = nearness ? Prisma.sql`CASE WHEN NOT online_only THEN ${nearness} END DESC NULLS LAST,` : Prisma.empty;
   const ids = await db.$queryRaw<{ id: string }[]>(Prisma.sql`SELECT id FROM venues WHERE listed_at IS NOT NULL AND discoverable
-    ${text} ${filter} ORDER BY ${distance} lower(name), id LIMIT 50`);
+    ${text} ${filter} ${within} ORDER BY ${distance} lower(name), id LIMIT 50`);
   const rows = ids.length ? await db.venue.findMany({ where: { ...publicListingWhere, id: { in: ids.map(v => v.id) } }, select: listedVenueSelect }) : [];
   const byId = new Map(rows.map(row => [row.id, row]));
-  return { offerings: ids.flatMap(({ id }) => {
+  const offerings = ids.flatMap(({ id }) => {
     const v = byId.get(id);
     if (!v || !publicListing(v)) return [];
     return [{ id: `listedPlace:${id}`, sourceKind: 'listedPlace' as const, sourceId: id, category: listedStopNeed(v.category),
       title: v.name, subtitle: v.onlineOnly ? undefined : v.address || undefined, capability: 'details' as const,
       bookingProviderLabel: listedBooking(v)?.label, coverURL: listedCover(v) ?? undefined,
       latitude: v.onlineOnly ? undefined : v.lat, longitude: v.onlineOnly ? undefined : v.lng }];
-  }) };
+  });
+  if (!includePlaces) return { offerings, ...area };
+  return { offerings, ...area, ...await googleStops(input, radiusMiles) };
 }

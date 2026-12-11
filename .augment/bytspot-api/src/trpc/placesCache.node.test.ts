@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { cachedWithStale, locationBucket, mergeIncludedTypes, nearbySearchCacheKey, placesRouter, type StaleStore } from './placesRouter';
+import { cachedWithStale, locationBucket, mergeIncludedTypes, nearbySearchCacheKey, placesRouter, textSearchCacheKey, textSearchCore, type StaleStore } from './placesRouter';
 import { config } from '../config';
 import { db } from '../lib/db';
 import { rankRecommendations, type RecommendPlace, type RecommendVenue } from '../services/recommendations';
@@ -131,6 +131,33 @@ test('The singular type still works and merges with types without duplicating', 
     // Asking for nothing in particular still omits the filter entirely.
     await caller.nearbySearch({ lat: 34.2, lng: -84.0, radius: 2000, maxResults: 10 });
     assert.equal(bodies[2].includedTypes, undefined);
+  } finally {
+    (config as { googlePlacesApiKey: string }).googlePlacesApiKey = originalKey;
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test('Text search leans toward the caller\'s point, or nowhere, while Find and Admin keep the Midtown lean', async () => {
+  const originalKey = config.googlePlacesApiKey;
+  const originalFetch = globalThis.fetch;
+  (config as { googlePlacesApiKey: string }).googlePlacesApiKey = 'test-key';
+  const bodies: Record<string, unknown>[] = [];
+  globalThis.fetch = (async (_url: string, init: RequestInit) => {
+    bodies.push(JSON.parse(String(init.body)));
+    return new Response(JSON.stringify({ places: [] }), { status: 200 });
+  }) as unknown as typeof fetch;
+  try {
+    const caller = placesRouter.createCaller({ user: { userId: 'u-places', email: 'p@bytspot.com' }, clientRateLimitKey: 'test-places' } as never);
+    // "Columbus" typed with no point must not become Columbus, Georgia because the server sits in Atlanta.
+    await caller.textSearch({ query: 'Columbus', maxResults: 5 });
+    assert.equal(bodies[0].locationBias, undefined);
+    await caller.textSearch({ query: 'Columbus', maxResults: 5, lat: 39.96, lng: -83 });
+    assert.deepEqual(bodies[1].locationBias, { circle: { center: { latitude: 39.96, longitude: -83 }, radius: 20000 } });
+    await textSearchCore('Columbus', 5);
+    assert.deepEqual(bodies[2].locationBias, { circle: { center: { latitude: 33.7756, longitude: -84.3963 }, radius: 10000 } });
+    assert.equal(textSearchCacheKey('Columbus ', 5), 'gp:v3:text:columbus:5', 'the Midtown entries already cached stay warm');
+    assert.equal(new Set([textSearchCacheKey('Columbus', 5), textSearchCacheKey('Columbus', 5, 'none'),
+      textSearchCacheKey('Columbus', 5, { lat: 39.96, lng: -83 })]).size, 3);
   } finally {
     (config as { googlePlacesApiKey: string }).googlePlacesApiKey = originalKey;
     globalThis.fetch = originalFetch;

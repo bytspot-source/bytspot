@@ -14,7 +14,7 @@ import type { Prisma } from '@prisma/client';
 // table / deep-link supply exists server-side, matching the native fold.
 export type BookableCapability = 'book' | 'request' | 'details';
 export type BookableControl = 'local' | 'vendor';
-export type BookableSourceKind = 'party_ticket' | 'coffee' | 'vendor_offer' | 'listed_place';
+export type BookableSourceKind = 'party_ticket' | 'coffee' | 'vendor_offer' | 'listed_place' | 'google_place';
 
 /** One rule for catalog, attachments, and Prime Path. Free RSVP can grant
  * access directly; private approval needs the host. Unknown modes fail closed.
@@ -105,6 +105,15 @@ export function listedPlaceToBookableSnapshot(venue: { id: string; name: string 
     id: bookableId('listed_place'), sourceKind: 'listed_place', capability: 'details',
     provider: null, tierName: venue.name, priceCents: 0, capacity: 0, membershipFloor: null,
     fulfillment: { venueId: venue.id },
+  };
+}
+
+// A Google place Bytspot hasn't listed is a reference too, never a booking.
+export function googlePlaceToBookableSnapshot(place: { placeId: string; name: string }): BookableSnapshot {
+  return {
+    id: bookableId('google_place'), sourceKind: 'google_place', capability: 'details',
+    provider: null, tierName: place.name, priceCents: 0, capacity: 0, membershipFloor: null,
+    fulfillment: { placeId: place.placeId },
   };
 }
 

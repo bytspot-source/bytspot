@@ -16,7 +16,7 @@
 // rows. The earth radius is the one `distanceMeters` measures with, so the
 // box and the measurement cannot disagree about what is inside.
 
-const EARTH_RADIUS_MILES = 6_371_000 / 1609.344;
+export const EARTH_RADIUS_MILES = 6_371_000 / 1609.344;
 const DEGREES_PER_RADIAN = 180 / Math.PI;
 /** Floating point must never be the reason a row on the boundary is dropped.
  *  Wide enough to absorb `distanceMeters` rounding to whole metres, so the

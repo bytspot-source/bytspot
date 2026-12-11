@@ -120,16 +120,16 @@ export async function resolvePlaceCore(
  * deadline, and null on any failure so an attach never waits on or fails with Google. */
 export async function resolvePlaceLocation(
   placeId: string,
-): Promise<{ name: string; address: string; lat: number; lng: number } | null> {
+): Promise<{ name: string; address: string; lat: number; lng: number; primaryType?: string | null } | null> {
   if (!config.googlePlacesApiKey || !/^[A-Za-z0-9_-]{1,255}$/.test(placeId)) return null;
   try {
     const data = await gpGet<Record<string, unknown>>(`/places/${encodeURIComponent(placeId)}`,
-      'id,displayName,formattedAddress,location', 2500);
+      'id,displayName,formattedAddress,location,primaryType', 2500);
     const m = mapPlace(data);
     const valid = m.placeId === placeId && m.name && typeof (data.location as { latitude?: unknown } | undefined)?.latitude === 'number'
       && typeof (data.location as { longitude?: unknown } | undefined)?.longitude === 'number'
       && Math.abs(m.lat) <= 90 && Math.abs(m.lng) <= 180;
-    return valid ? { name: m.name.slice(0, 120), address: m.address.slice(0, 240), lat: m.lat, lng: m.lng } : null;
+    return valid ? { name: m.name.slice(0, 120), address: m.address.slice(0, 240), lat: m.lat, lng: m.lng, primaryType: m.primaryType } : null;
   } catch (err) {
     captureError(err, { provider: 'google-places', operation: 'resolvePlaceLocation' });
     return null;
@@ -359,6 +359,36 @@ export function nearbySearchCacheKey(
   return `gp:${CACHE_VERSION}:nearby:${locationBucket(lat, lng)}:${radius}:${includedTypes.join('+') || 'all'}:${maxResults}`;
 }
 
+/** Shared by `nearbySearch` and Plan stops, so both spend one cached call per area. */
+export async function nearbySearchCore(input: {
+  lat: number; lng: number; radius: number; includedTypes: string[]; maxResults: number;
+}): Promise<{ places: (MappedPlace & { booking: TableBookingLink | null })[]; source: 'none' | 'google' | 'google-stale' | 'unavailable' }> {
+  const { lat, lng, radius, includedTypes, maxResults } = input;
+  if (!config.googlePlacesApiKey) return { places: [], source: 'none' };
+  const cacheKey = nearbySearchCacheKey(lat, lng, radius, includedTypes, maxResults);
+  try {
+    const { data: places, stale } = await cachedWithStale(cacheKey, 900, async () => {
+      const body: Record<string, unknown> = {
+        locationRestriction: { circle: { center: { latitude: lat, longitude: lng }, radius } },
+        maxResultCount: maxResults, rankPreference: 'DISTANCE',
+      };
+      if (includedTypes.length > 0) body.includedTypes = includedTypes;
+      const data = await gpPost<{ places?: unknown[] }>('/places:searchNearby', body, SEARCH_FIELDS);
+      return (data.places ?? []).map(mapPlace);
+    });
+    await ensureTableBookingLinks();
+    return { places: places.map(withTableBooking), source: stale ? 'google-stale' : 'google' };
+  } catch (err) {
+    // Google being unreachable is not this server malfunctioning, and an
+    // empty list is not the same claim as "there is nothing here".
+    // 'unavailable' lets the client say it does not know, instead of
+    // erroring the tab or implying the area is empty. Reported explicitly
+    // because a handled provider outage is invisible to Sentry otherwise.
+    captureError(err, { provider: 'google-places', operation: 'nearbySearch' });
+    return { places: [], source: 'unavailable' };
+  }
+}
+
 /**
  * Google failing must not empty the app.
  *
@@ -404,6 +434,26 @@ export async function cachedWithStale<T>(
 const STALE_TTL_SECONDS = 7 * 24 * 60 * 60;
 
 /**
+ * Where a text search leans. `launch` keeps the Midtown lean that Home's Find
+ * and Admin were built on; `none` lets a city typed anywhere win on its own;
+ * a point leans toward the place the caller is planning around.
+ */
+export type TextSearchBias = 'launch' | 'none' | { lat: number; lng: number };
+const POINT_BIAS_METERS = 20_000;
+
+export function textSearchCacheKey(query: string, maxResults: number, bias: TextSearchBias = 'launch'): string {
+  const key = `gp:${CACHE_VERSION}:text:${query.toLowerCase().trim()}:${maxResults}`;
+  if (bias === 'launch') return key;
+  return `${key}:${bias === 'none' ? 'anywhere' : `near:${locationBucket(bias.lat, bias.lng)}`}`;
+}
+
+function textSearchLocationBias(bias: TextSearchBias) {
+  if (bias === 'none') return undefined;
+  const center = bias === 'launch' ? { latitude: 33.7756, longitude: -84.3963 } : { latitude: bias.lat, longitude: bias.lng };
+  return { circle: { center, radius: bias === 'launch' ? 10000 : POINT_BIAS_METERS } };
+}
+
+/**
  * Shared Google text-search core. `textSearch` exposes it directly and `find`
  * uses it to fill a short index page, so both stay on one cache key and one
  * honest degradation path (none / google / google-stale / unavailable).
@@ -411,15 +461,14 @@ const STALE_TTL_SECONDS = 7 * 24 * 60 * 60;
 export async function textSearchCore(
   query: string,
   maxResults: number,
+  bias: TextSearchBias = 'launch',
 ): Promise<{ places: MappedPlace[]; source: 'none' | 'google' | 'google-stale' | 'unavailable' }> {
   if (!config.googlePlacesApiKey) return { places: [], source: 'none' };
-  const cacheKey = `gp:${CACHE_VERSION}:text:${query.toLowerCase().trim()}:${maxResults}`;
+  const cacheKey = textSearchCacheKey(query, maxResults, bias);
   try {
     const { data: places, stale } = await cachedWithStale(cacheKey, 900, async () => {
-      const body = {
-        textQuery: query, maxResultCount: maxResults,
-        locationBias: { circle: { center: { latitude: 33.7756, longitude: -84.3963 }, radius: 10000 } },
-      };
+      const locationBias = textSearchLocationBias(bias);
+      const body = { textQuery: query, maxResultCount: maxResults, ...(locationBias ? { locationBias } : {}) };
       const data = await gpPost<{ places?: unknown[] }>('/places:searchText', body, SEARCH_FIELDS);
       return (data.places ?? []).map(mapPlace);
     });
@@ -576,40 +625,22 @@ export const placesRouter = router({
       types: z.array(z.string().min(1).max(60)).min(1).max(5).optional(),
       maxResults: z.number().min(1).max(20).optional().default(10),
     }))
-    .query(async ({ input }) => {
-      const { lat, lng, radius, type, maxResults } = input;
-      if (!config.googlePlacesApiKey) return { places: [], source: 'none' as const };
-      const includedTypes = mergeIncludedTypes(type, input.types);
-      const cacheKey = nearbySearchCacheKey(lat, lng, radius, includedTypes, maxResults);
-      try {
-        const { data: places, stale } = await cachedWithStale(cacheKey, 900, async () => {
-          const body: Record<string, unknown> = {
-            locationRestriction: { circle: { center: { latitude: lat, longitude: lng }, radius } },
-            maxResultCount: maxResults, rankPreference: 'DISTANCE',
-          };
-          if (includedTypes.length > 0) body.includedTypes = includedTypes;
-          const data = await gpPost<{ places?: unknown[] }>('/places:searchNearby', body, SEARCH_FIELDS);
-          return (data.places ?? []).map(mapPlace);
-        });
-        await ensureTableBookingLinks();
-        return { places: places.map(withTableBooking), source: stale ? ('google-stale' as const) : ('google' as const) };
-      } catch (err) {
-        // Google being unreachable is not this server malfunctioning, and an
-        // empty list is not the same claim as "there is nothing here".
-        // 'unavailable' lets the client say it does not know, instead of
-        // erroring the tab or implying the area is empty. Reported explicitly
-        // because a handled provider outage is invisible to Sentry otherwise.
-        captureError(err, { provider: 'google-places', operation: 'nearbySearch' });
-        return { places: [] as MappedPlace[], source: 'unavailable' as const };
-      }
-    }),
+    .query(({ input }) => nearbySearchCore({
+      lat: input.lat, lng: input.lng, radius: input.radius,
+      includedTypes: mergeIncludedTypes(input.type, input.types), maxResults: input.maxResults,
+    })),
 
   textSearch: placesProxy('places-text')
     .input(z.object({
       query: z.string().min(2).max(200),
       maxResults: z.number().min(1).max(20).optional().default(10),
+      /// Lean toward this point. Without one a typed city wins on its own,
+      /// rather than a same-named place near Atlanta.
+      lat: z.number().min(-90).max(90).optional(),
+      lng: z.number().min(-180).max(180).optional(),
     }))
-    .query(async ({ input }) => textSearchCore(input.query, input.maxResults)),
+    .query(async ({ input }) => textSearchCore(input.query, input.maxResults,
+      input.lat !== undefined && input.lng !== undefined ? { lat: input.lat, lng: input.lng } : 'none')),
 
   /**
    * Find — the Home search bar. Index-first: our own discoverable venues lead,

@@ -9,6 +9,7 @@ import type { Context } from './context';
 import { PLAN_DEFAULT_LENGTH_MS, capabilityForAccessMode, capabilityForSupply, categoryForParty, isProposedPlanExpired, planClosesAt, itemDestination, itemIsBooked, usePlaceHoursResolverForTest, usePlaceLocationResolverForTest, useStopDetailResolversForTest, openNeeds, planDisplayState, planReadiness } from './planRouter';
 import { controlFromCapability } from '../services/bookableProjection';
 import { listedStopCategoryTerms, listedStopNeed } from '../services/discoveryTaxonomy';
+import { usePlanStopPlaceSearchForTest } from '../services/planListedStops';
 import { useTableBookingLinksForTest } from '../services/tableBookingLinks';
 import { useFlightAwareFetchForTest } from '../services/flightAware';
 import { config } from '../config';
@@ -1485,6 +1486,129 @@ test('listed picker adopts a legacy place attach without adopting a room at the 
   assert.deepEqual(await add(), { ids: ['old'] });
   assert.equal(store.state.plan!.items[1].status, 'cancelled');
   assert.equal(store.state.snapshots.length, 1);
+});
+
+test('browsing listed stops near a Plan reaches only walk-in places within its radius; typing searches everywhere', async (t) => {
+  const queryRaw = db.$queryRaw;
+  t.after(() => { db.$queryRaw = queryRaw; });
+  const seen: Prisma.Sql[] = [];
+  (db as any).$queryRaw = async (q: Prisma.Sql) => { seen.push(q); return []; };
+  const earthMiles = 6_371_000 / 1609.344;
+  assert.deepEqual(await caller().plans.listedStops({ category: 'dining', latitude: 39.96, longitude: -83 }),
+    { offerings: [], scope: 'nearby', radiusMiles: 25 });
+  assert.match(seen[0].text, /AND NOT online_only AND sin\(radians\(lat\)\)[\s\S]+>= \$\d+::float8 ORDER BY CASE WHEN NOT online_only/);
+  assert.ok(seen[0].values.includes(Math.cos(25 / earthMiles)));
+  assert.equal((await caller().plans.listedStops({ category: 'stay', latitude: 39.96, longitude: -83 })).radiusMiles, 50);
+  assert.ok(seen[1].values.includes(Math.cos(50 / earthMiles)), 'a stay is worth a longer drive');
+  assert.deepEqual(await caller().plans.listedStops({ query: 'Corner', latitude: 39.96, longitude: -83 }),
+    { offerings: [], scope: 'search', radiusMiles: null });
+  assert.doesNotMatch(seen[2].text, />= \$\d+::float8/, 'a typed name is never cut off by distance');
+  assert.match(seen[2].text, /ORDER BY CASE WHEN NOT online_only/);
+  assert.deepEqual(await caller().plans.listedStops({}), { offerings: [], scope: 'all', radiusMiles: null });
+  assert.doesNotMatch(seen[3].text, /radians/);
+});
+
+test('Google places fill in near the Plan or for a typed name, once, and only for apps that ask', async (t) => {
+  const queryRaw = db.$queryRaw;
+  t.after(() => { db.$queryRaw = queryRaw; });
+  (db as any).$queryRaw = async () => [];
+  const place = (placeId: string, overrides: Record<string, unknown> = {}) => ({ placeId, name: `Place ${placeId}`,
+    address: '1 High St, Columbus, OH', lat: 39.96, lng: -83, rating: 4.4, ratingCount: 10, priceLevel: null, types: ['restaurant'],
+    primaryType: 'italian_restaurant', photoUrls: [], photoAttributions: [], isOpen: null, websiteUri: null, booking: null, ...overrides });
+  const nearby: unknown[] = [];
+  const texts: unknown[][] = [];
+  t.after(usePlanStopPlaceSearchForTest({
+    nearby: (async (input: unknown) => {
+      nearby.push(input);
+      return { source: 'google', places: [place('ChIJ_new'), place('ChIJ_listed'), place('ChIJ_new'), place('bad id'),
+        place('ChIJ_zero', { lat: 0, lng: 0 }), place('ChIJ_bar', { primaryType: 'bar', types: ['bar'] })] };
+    }) as any,
+    text: (async (...args: unknown[]) => {
+      texts.push(args);
+      return { source: 'google-stale', places: [place('ChIJ_typed', { booking: { provider: 'opentable', label: 'OpenTable', url: 'https://www.opentable.com/r/x' } })] };
+    }) as any,
+  }));
+  (db.venue as any).findMany = async ({ where }: any) => {
+    assert.deepEqual([where.listedAt, where.discoverable], [{ not: null }, true]);
+    return where.googlePlaceId.in.includes('ChIJ_listed') ? [{ googlePlaceId: 'ChIJ_listed' }] : [];
+  };
+  const columbus = { latitude: 39.96, longitude: -83 };
+  type Stops = { scope: string; places?: { sourceId: string; bookingProviderLabel?: string }[]; placesSource?: string };
+  assert.deepEqual(await caller().plans.listedStops({ category: 'dining', ...columbus }), { offerings: [], scope: 'nearby', radiusMiles: 25 });
+  assert.equal(nearby.length, 0, 'an app that does not ask never spends a Google call');
+  const near = await caller().plans.listedStops({ category: 'dining', ...columbus, includePlaces: true }) as Stops;
+  assert.deepEqual(nearby, [{ lat: 39.96, lng: -83, radius: 40234, includedTypes: ['restaurant'], maxResults: 20 }]);
+  assert.equal(near.placesSource, 'google');
+  assert.deepEqual(JSON.parse(JSON.stringify(near.places)), [{ id: 'googlePlace:ChIJ_new', sourceKind: 'googlePlace', sourceId: 'ChIJ_new',
+    category: 'dining', title: 'Place ChIJ_new', subtitle: '1 High St, Columbus, OH', capability: 'details', latitude: 39.96, longitude: -83 }],
+    'listed, repeated, malformed, pointless and off-category places are dropped');
+  const all = await caller().plans.listedStops({ category: 'all', ...columbus, includePlaces: true }) as Stops;
+  assert.deepEqual(all.places?.map(p => p.sourceId), ['ChIJ_new', 'ChIJ_bar']);
+  assert.deepEqual((nearby[1] as { includedTypes: string[] }).includedTypes, ['bar', 'cafe', 'night_club', 'restaurant', 'tourist_attraction']);
+  const typed = await caller().plans.listedStops({ query: 'Lucian', ...columbus, includePlaces: true }) as Stops;
+  assert.deepEqual(texts[0], ['Lucian', 20, { lat: 39.96, lng: -83 }]);
+  assert.deepEqual([typed.scope, typed.placesSource, typed.places?.[0].bookingProviderLabel], ['search', 'google-stale', 'OpenTable']);
+  await caller().plans.listedStops({ query: 'Lucian', includePlaces: true });
+  assert.equal(texts[1][2], 'none', 'with no Plan location a typed city wins on its own');
+  assert.deepEqual(await caller().plans.listedStops({ query: 'L', includePlaces: true }),
+    { offerings: [], scope: 'search', radiusMiles: null, places: [], placesSource: 'skipped' });
+  assert.deepEqual(await caller().plans.listedStops({ includePlaces: true }), { offerings: [], scope: 'all', radiusMiles: null, places: [], placesSource: 'skipped' });
+  assert.equal(texts.length, 2);
+});
+
+test('a Google place becomes a details stop in the same atomic create, resolved before the write', async () => {
+  const store = selectionStore();
+  const asked: string[] = [];
+  const restore = usePlaceLocationResolverForTest(async (placeId) => {
+    asked.push(placeId);
+    return placeId === 'ChIJ_gone' ? null : { name: 'Lucian Books', address: '1 High St, Columbus, OH', lat: 39.96, lng: -83, primaryType: 'italian_restaurant' };
+  });
+  const googleSelection = { sourceKind: 'googlePlace' as const, sourceId: 'ChIJ_new' };
+  try {
+    (db.venue as any).findMany = async ({ where }: any) => where.googlePlaceId ? [{ id: 'venue-9', googlePlaceId: 'ChIJ_new' }] : [listedVenue()];
+    await assert.rejects(caller().plans.createWithBookables({ ...selectedCreate, bookableSelections: [{ sourceKind: 'googlePlace', sourceId: 'ChIJ_gone' }] }), { code: 'NOT_FOUND' });
+    assert.equal(store.state.plan, null);
+    for (const sourceId of ['places/ChIJ_new', 'ChIJ new', 'x'.repeat(256)]) {
+      await assert.rejects(caller().plans.createWithBookables({ ...selectedCreate, bookableSelections: [{ sourceKind: 'googlePlace', sourceId }] }), { code: 'BAD_REQUEST' });
+    }
+    const input = { ...selectedCreate, bookableSelections: [listedSelection, googleSelection] };
+    await caller().plans.createWithBookables(input);
+    const item = store.state.plan!.items[1];
+    assert.deepEqual([item.selectionKey, item.title, item.needKind, item.capability, item.status, item.placeId, item.placeName, item.placeAddress,
+      item.placeLat, item.placeLng, item.venueId, item.position, item.partyId, item.coffeeSpotId],
+    ['googlePlace:ChIJ_new', 'Lucian Books', 'dining', 'details', 'available', 'ChIJ_new', 'Lucian Books', '1 High St, Columbus, OH',
+      39.96, -83, 'venue-9', 1, null, null]);
+    assert.ok(item.placeResolvedAt instanceof Date);
+    assert.equal(itemIsBooked(item), false);
+    assert.deepEqual([store.state.snapshots[1].sourceKind, store.state.snapshots[1].capability, store.state.snapshots[1].fulfillment],
+      ['google_place', 'details', { placeId: 'ChIJ_new' }]);
+    const asks = asked.length;
+    assert.deepEqual(await caller().plans.createWithBookables(input), { id: 'plan-1' }, 'a lost reply finds its Plan without Google');
+    assert.equal(asked.length, asks);
+    await assert.rejects(caller().plans.createWithBookables({ ...input, bookableSelections: [googleSelection] }), { code: 'CONFLICT' });
+    assert.equal(store.state.plan!.items.length, 2);
+  } finally { restore(); }
+});
+
+test('adding a Google place reuses that place on the Plan and never mistakes another reference for it', async () => {
+  const store = selectionStore(planFixture({ items: [
+    { id: 'note', venueId: null, placeId: null, selectionKey: null, title: 'Grandma', capability: 'details', status: 'available', position: 0 },
+    { id: 'discover', venueId: null, placeId: 'ChIJ_new', selectionKey: null, title: 'Lucian', capability: 'details', status: 'available', position: 1 },
+    { id: 'listing', venueId: 'listed-1', placeId: 'ChIJ_listed', selectionKey: 'listedPlace:listed-1', capability: 'details', status: 'available', position: 2 },
+  ] }));
+  const restore = usePlaceLocationResolverForTest(async (placeId) => ({ name: `Google ${placeId}`, address: 'Columbus, OH', lat: 39.96, lng: -83, primaryType: 'cafe' }));
+  const add = (sourceId: string) => caller().plans.addBookables({ planId: 'plan-1', bookableSelections: [{ sourceKind: 'googlePlace', sourceId }] });
+  try {
+    assert.deepEqual(await add('ChIJ_new'), { ids: ['discover'] });
+    assert.equal(store.state.plan!.items[1].selectionKey, 'googlePlace:ChIJ_new');
+    assert.deepEqual(await add('ChIJ_listed'), { ids: ['listing'] });
+    assert.equal(store.state.plan!.items[2].selectionKey, 'listedPlace:listed-1', 'a listing keeps its listed identity');
+    assert.deepEqual(await add('ChIJ_other'), { ids: ['item-4'] });
+    const added = store.state.plan!.items[3];
+    assert.deepEqual([added.selectionKey, added.needKind, added.venueId, added.position], ['googlePlace:ChIJ_other', 'coffee', null, 3]);
+    assert.deepEqual([store.state.plan!.items[0].selectionKey, store.state.plan!.items[0].title], [null, 'Grandma'], 'an unrelated reference is never adopted');
+    await assert.rejects(guest().plans.addBookables({ planId: 'plan-1', bookableSelections: [{ sourceKind: 'googlePlace', sourceId: 'ChIJ_x' }] }), { code: 'NOT_FOUND' });
+  } finally { restore(); }
 });
 
 test('manual and Google listed stops use current guest links, safe contact fallbacks and walk-in destinations only', async () => {

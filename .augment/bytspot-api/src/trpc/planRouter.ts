@@ -7,7 +7,7 @@ import { db } from '../lib/db';
 import { blockedUserIds, isBlockedBetween } from '../services/safety';
 import { serializableTransaction, serializableTransactionWithRetry } from '../lib/transactions';
 import { membershipTierRank, meetsRequiredMembershipTier } from '../lib/membershipTier';
-import { bookableCreateData, capabilityForAccessMode, coffeeToBookableSnapshot, listedPlaceToBookableSnapshot, partyToBookableSnapshot, type BookableSnapshot } from '../services/bookableProjection';
+import { bookableCreateData, capabilityForAccessMode, coffeeToBookableSnapshot, googlePlaceToBookableSnapshot, listedPlaceToBookableSnapshot, partyToBookableSnapshot, type BookableSnapshot } from '../services/bookableProjection';
 import { rankPrimePath } from '../services/primePath';
 import { hostDiscoveryTags } from '../services/hostTaxonomy';
 import { candidatesFromPlan, candidatesFromDiscovery, dayPartForNeed, discoverablePartyWhere, filterDiscoverableParties, partySessionPriceFloors, type PartyFacts, type PlanItemFacts, type PrimePathTiming, type DiscoverablePartyFacts } from '../services/primePathCandidates';
@@ -688,14 +688,30 @@ const createPlanInput = z.object({
   needs: z.array(z.string().trim().min(1).max(40)).max(12).default([]),
 });
 const bookableSelectionsInput = z.array(z.object({
-  sourceKind: z.enum(['coffeeSpot', 'party', 'listedPlace']),
-  sourceId: z.string().trim().min(1).max(128),
-}).strict()).max(12).refine(
+  sourceKind: z.enum(['coffeeSpot', 'party', 'listedPlace', 'googlePlace']),
+  sourceId: z.string().trim().min(1).max(255),
+}).strict().refine(
+  (s) => s.sourceKind === 'googlePlace' ? googleIdentity(s.sourceId) === s.sourceId : s.sourceId.length <= 128,
+  'That offering is not available.',
+)).max(12).refine(
   (selections) => new Set(selections.map((s) => `${s.sourceKind}:${s.sourceId}`)).size === selections.length,
   'An offering may be selected only once.',
 );
 type BookableSelection = z.infer<typeof bookableSelectionsInput>[number];
 const selectionKeyFor = (selection: BookableSelection) => `${selection.sourceKind}:${selection.sourceId}`;
+type ResolvedPlace = NonNullable<Awaited<ReturnType<typeof resolvePlaceLocation>>>;
+
+/** Google is asked before the write transaction opens, so a slow lookup never holds it. */
+async function resolveGooglePlaceSelections(selections: BookableSelection[]): Promise<Map<string, ResolvedPlace>> {
+  const ids = selections.filter((s) => s.sourceKind === 'googlePlace').map((s) => s.sourceId);
+  const found = await Promise.all(ids.map(async (id) => [id, await placeLocationResolver(id)] as const));
+  const resolved = new Map<string, ResolvedPlace>();
+  for (const [id, place] of found) {
+    if (!place) throw new TRPCError({ code: 'NOT_FOUND', message: 'That place could not be found. Pick another.' });
+    resolved.set(id, place);
+  }
+  return resolved;
+}
 
 const BOOKABLE_CATEGORIES = ['coffee', 'events', 'nightlife', 'dining', 'wellness', 'fitness', 'automotive', 'stay', 'stall', 'green', 'shopping'] as const;
 type BookableCategory = typeof BOOKABLE_CATEGORIES[number];
@@ -775,18 +791,31 @@ async function publicBookableParties(client: TxClient, userId: string, now: Date
 /** Resolve every identity before writing anything, on the transaction client.
  * Never invoke reservation, RSVP, checkout, or payment paths here.
  */
-async function resolveBookableSelections(client: TxClient, userId: string, selections: BookableSelection[], now: Date) {
+async function resolveBookableSelections(client: TxClient, userId: string, selections: BookableSelection[], now: Date,
+  places: Map<string, ResolvedPlace> = new Map()) {
   const coffeeIds = selections.filter((s) => s.sourceKind === 'coffeeSpot').map((s) => s.sourceId);
   const partyIds = selections.filter((s) => s.sourceKind === 'party').map((s) => s.sourceId);
   const venueIds = selections.filter((s) => s.sourceKind === 'listedPlace').map((s) => s.sourceId);
-  const [spots, parties, venues] = await Promise.all([
+  const placeIds = selections.filter((s) => s.sourceKind === 'googlePlace').map((s) => s.sourceId);
+  const [spots, parties, venues, placeVenues] = await Promise.all([
     coffeeIds.length ? client.coffeeSpot.findMany({ where: { id: { in: coffeeIds }, active: true }, select: { id: true, name: true, active: true }, take: 12 }) : [],
     partyIds.length ? publicBookableParties(client, userId, now, partyIds) : [],
     venueIds.length ? client.venue.findMany({ where: { ...publicListingWhere, id: { in: venueIds } },
       select: { id: true, name: true, category: true, googlePlaceId: true, listedAt: true, discoverable: true } }) : [],
+    // As with a single attach: the venue Bytspot has for that place, listed or not, is what Nash counts.
+    placeIds.length ? client.venue.findMany({ where: { googlePlaceId: { in: placeIds } }, select: { id: true, googlePlaceId: true } }) : [],
   ]);
   return selections.map((selection) => {
     const selectionKey = selectionKeyFor(selection);
+    if (selection.sourceKind === 'googlePlace') {
+      const place = places.get(selection.sourceId);
+      if (!place) throw new TRPCError({ code: 'NOT_FOUND', message: 'That place could not be found. Pick another.' });
+      const venueId = placeVenues.find((v) => v.googlePlaceId === selection.sourceId)?.id ?? null;
+      return { selectionKey, needKind: listedStopNeed(place.primaryType ?? ''), title: place.name, capability: 'details' as const,
+        partyId: null, coffeeSpotId: null, placeId: selection.sourceId, ...stampForPlanItem({ placeVenueId: venueId }),
+        placeName: place.name, placeAddress: place.address, placeLat: place.lat, placeLng: place.lng, placeResolvedAt: now,
+        snapshot: googlePlaceToBookableSnapshot({ placeId: selection.sourceId, name: place.name }) };
+    }
     if (selection.sourceKind === 'listedPlace') {
       const venue = venues.find(v => v.id === selection.sourceId && publicListing(v));
       if (!venue) throw new TRPCError({ code: 'NOT_FOUND', message: 'That offering is not available.' });
@@ -831,7 +860,8 @@ async function insertBookableSelections(client: TxClient, planId: string,
     // second item for the same party or already-linked coffee spot.
     const listed = 'placeId' in supply;
     const matches = existing.filter((item) => item.selectionKey === supply.selectionKey
-      || (listed && isPlaceReference(item) && (item.venueId === supply.venueId || (supply.placeId && item.placeId === supply.placeId)))
+      || (listed && isPlaceReference(item) && ((supply.venueId !== null && item.venueId === supply.venueId)
+        || (supply.placeId && item.placeId === supply.placeId)))
       || (supply.partyId !== null && item.partyId === supply.partyId)
       || (supply.coffeeSpotId !== null && (item.coffeeSpotId === supply.coffeeSpotId
         || item.coffeeReservation?.coffeeSpotId === supply.coffeeSpotId)));
@@ -839,7 +869,9 @@ async function insertBookableSelections(client: TxClient, planId: string,
     const previous = matches[0];
     // Keep cancelled history too: a delayed retry must never revive a detach.
     if (previous) {
-      if (listed && previous.status !== 'cancelled' && previous.selectionKey !== supply.selectionKey) {
+      // A listing already holding this Google place keeps its richer listed identity.
+      const keepsListing = isListedSelection(previous) && supply.selectionKey.startsWith('googlePlace:');
+      if (listed && !keepsListing && previous.status !== 'cancelled' && previous.selectionKey !== supply.selectionKey) {
         // Adopt an older attach in place (including its position and any guest
         // report). A non-null picker key requires a snapshot in the database.
         if (!previous.bookableId) await client.bookable.create({ data: bookableCreateData(snapshot) });
@@ -952,6 +984,20 @@ export const planRouter = router({
         version: 1, ...planInput,
         bookableSelections: bookableSelections.map(selectionKeyFor).sort(),
       })).digest('hex');
+      let places = new Map<string, ResolvedPlace>();
+      if (bookableSelections.some((s) => s.sourceKind === 'googlePlace')) {
+        // A retry after a lost reply must find its Plan even if Google is down now.
+        const prior = await db.plan.findUnique({ where: { creatorUserId_idempotencyKey: {
+          creatorUserId: ctx.user.userId, idempotencyKey: input.idempotencyKey,
+        } } });
+        if (prior) {
+          if (prior.bookableCreationHash !== bookableCreationHash) {
+            throw new TRPCError({ code: 'CONFLICT', message: 'This idempotency key was used for a different Plan request.' });
+          }
+          return existingPlanResult(prior);
+        }
+        places = await resolveGooglePlaceSelections(bookableSelections);
+      }
       return serializableTransactionWithRetry(async (tx) => {
         const existing = await tx.plan.findUnique({ where: { creatorUserId_idempotencyKey: {
           creatorUserId: ctx.user.userId, idempotencyKey: input.idempotencyKey,
@@ -966,7 +1012,7 @@ export const planRouter = router({
           return result;
         }
         assertStartNotPast(input.startsAt, new Date());
-        const supplies = await resolveBookableSelections(tx, ctx.user.userId, bookableSelections, new Date());
+        const supplies = await resolveBookableSelections(tx, ctx.user.userId, bookableSelections, new Date(), places);
         const plan = await tx.plan.create({ data: {
           ...planInput, idempotencyKey: input.idempotencyKey, creatorUserId: ctx.user.userId,
           bookableCreationHash, joinToken: newJoinToken(),
@@ -987,10 +1033,13 @@ export const planRouter = router({
     .use(rateLimitMiddleware({ windowMs: 60_000, max: 30, label: 'plan-add-bookables' }))
     .input(z.object({ planId: z.string().min(1), bookableSelections: bookableSelectionsInput }).strict())
     .mutation(async ({ ctx, input }) => {
+      // Only the creator's request may spend a Google lookup.
+      if (input.bookableSelections.some((s) => s.sourceKind === 'googlePlace')) await loadPlanForCreator(input.planId, ctx.user.userId);
+      const places = await resolveGooglePlaceSelections(input.bookableSelections);
       const { ids, addedTitles } = await serializableTransactionWithRetry(async (tx) => {
         const plan = await loadPlanForCreator(input.planId, ctx.user.userId, tx);
         assertPlanMutable(plan, new Date());
-        const supplies = await resolveBookableSelections(tx, ctx.user.userId, input.bookableSelections, new Date());
+        const supplies = await resolveBookableSelections(tx, ctx.user.userId, input.bookableSelections, new Date(), places);
         return insertBookableSelections(tx, plan.id, supplies, plan.items);
       }, 'Another change to this Plan is in flight. Retry the same selections.');
       dispatchPlanItemAdded({ planId: input.planId, actorUserId: ctx.user.userId, itemTitles: addedTitles });

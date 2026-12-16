@@ -146,6 +146,8 @@ const envSchema = z.object({
   APNS_BUNDLE_ID:         z.string().default('com.bytspot.app'),
   APNS_ENVIRONMENT:       z.enum(['production', 'sandbox']).default('production'),
   APPLE_CLIENT_ID:        z.string().default(''),
+  APPLE_PASS_CERT_P12_BASE64: z.string().default(''),
+  APPLE_PASS_CERT_PASSWORD: z.string().default(''),
   GOOGLE_SERVER_CLIENT_ID:z.string().default(''),
   PUBLIC_API_URL:         httpsUrl.default('https://bytspot-api.onrender.com'),
   PARTY_SHARE_BASE_URL:   httpsUrl.default('https://bytspot.app'),
@@ -287,6 +289,9 @@ export const config = {
   apnsBundleId: env.APNS_BUNDLE_ID,
   apnsEnvironment: env.APNS_ENVIRONMENT,
   appleClientId: env.APPLE_CLIENT_ID,
+  /** The Pass Type ID certificate and its key, exported from Keychain as a .p12. */
+  applePassCertP12Base64: env.APPLE_PASS_CERT_P12_BASE64,
+  applePassCertPassword: env.APPLE_PASS_CERT_PASSWORD,
   googleServerClientId: env.GOOGLE_SERVER_CLIENT_ID,
   publicApiUrl: env.PUBLIC_API_URL.replace(/\/$/, ''),
   partyShareBaseUrl: env.PARTY_SHARE_BASE_URL.replace(/\/$/, ''),

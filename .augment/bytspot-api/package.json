@@ -1,7 +1,7 @@
 {
   "name": "bytspot-api",
   "version": "0.1.0",
-  "description": "Bytspot MVP backend \u2014 venues, crowd levels, rides, parking for Atlanta Midtown",
+  "description": "Bytspot MVP backend — venues, crowd levels, rides, parking for Atlanta Midtown",
   "private": true,
   "scripts": {
     "dev": "tsx watch src/index.ts",
@@ -37,7 +37,9 @@
     "helmet": "^8.0.0",
     "ioredis": "^5.4.2",
     "jsonwebtoken": "^9.0.2",
+    "node-forge": "^1.4.5",
     "openai": "^6.25.0",
+    "passkit-generator": "^3.7.1",
     "prisma": "^6.4.1",
     "resend": "^6.9.3",
     "stripe": "^20.4.0",

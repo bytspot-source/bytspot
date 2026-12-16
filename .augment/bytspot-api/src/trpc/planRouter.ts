@@ -2051,7 +2051,7 @@ export const planRouter = router({
         const existing = plan.items.find((item) => item.status !== 'cancelled'
           && item.handoffProvider === input.provider
           && (ride === null || (item.handoffLabel === ride.label && item.handoffLat === ride.latitude && item.handoffLng === ride.longitude)));
-        if (existing) return { id: existing.id, title: existing.title };
+        if (existing) return { id: existing.id, title: existing.title, url: handoffView(existing, plan)?.url ?? null };
         const title = input.kind === 'ride' ? rideTitle(input.provider, input.dropoff.label) : carTitle(input.provider, plan.areaLabel);
         const sequence = sequenceForAppend(plan.items);
         await applyPositionRepairs(tx, sequence.repairs);
@@ -2062,7 +2062,7 @@ export const planRouter = router({
           position: sequence.position,
         } });
         addedTitle = title;
-        return { id: item.id, title };
+        return { id: item.id, title, url: handoffView(item, plan)?.url ?? null };
       }, 'Another change to this Plan is in flight. Try again.');
       if (addedTitle) dispatchPlanItemAdded({ planId: input.planId, actorUserId: ctx.user.userId, itemTitles: [addedTitle] });
       return result;

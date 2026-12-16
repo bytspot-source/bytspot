@@ -2684,11 +2684,14 @@ test('a ride or car is a Plan line the guest books with the provider', async () 
 
   const car = await caller().plans.addHandoff({ planId: 'plan-1', kind: 'car', provider: 'turo' });
   assert.equal(car.title, 'Car near Midtown · Turo');
+  assert.ok(car.url?.startsWith('https://turo.com/us/en/search?'), 'adding a car hands back its link');
   assert.deepEqual([created[1].handoffLabel, created[1].handoffLat, created[1].handoffLng], [null, null, null], 'a car names no drop-off');
 
   // The same line again is the one already there.
   items = [stop, { ...stop, ...created[0], id: 'item-2', position: 1 }, { ...stop, ...created[1], id: 'item-3', position: 2 }];
-  assert.deepEqual(await caller().plans.addHandoff({ planId: 'plan-1', kind: 'ride', provider: 'lyft', dropoff }), { id: 'item-2', title: 'Ride to Example Grill · Lyft' });
+  const again = await caller().plans.addHandoff({ planId: 'plan-1', kind: 'ride', provider: 'lyft', dropoff });
+  assert.deepEqual([again.id, again.title], ['item-2', 'Ride to Example Grill · Lyft']);
+  assert.ok(again.url?.startsWith('https://ride.lyft.com/u?'));
   assert.equal(created.length, 2);
 
   await assert.rejects(() => guest().plans.addHandoff({ planId: 'plan-1', kind: 'car', provider: 'hertz' }), { code: 'NOT_FOUND' });

@@ -2257,8 +2257,8 @@ test('a Wallet pass carries the door credential, and only an admitted guest gets
   assert.equal(json.teamIdentifier, 'MK4J6M36S8');
   assert.equal(json.serialNumber, 'guest-1');
   assert.deepEqual(json.userInfo, { partyId: 'party-1' });
-  assert.deepEqual(json.barcodes[0], { message: credential, format: 'PKBarcodeFormatQR', messageEncoding: 'iso-8859-1' });
   assert.equal(json.barcodes[0].altText, undefined, 'the credential is never printed');
+  assert.deepEqual(json.barcodes[0], { message: credential, format: 'PKBarcodeFormatQR', messageEncoding: 'iso-8859-1' });
   assert.equal(json.eventTicket.primaryFields[0].value, 'First Listen');
   assert.equal(json.eventTicket.auxiliaryFields[0].value, 'Sample Venue');
   assert.equal(Date.parse(json.expirationDate), Date.parse('2026-12-20T07:00:00Z'), 'a party without an end expires six hours after it starts');

@@ -2663,3 +2663,58 @@ test('a member adds their own flight; it stays private until they share it, and 
     (config as any).flightAwareApiKey = '';
   }
 });
+
+test('a ride or car is a Plan line the guest books with the provider', async () => {
+  const handoffFields = { handoffProvider: null, handoffLabel: null, handoffLat: null, handoffLng: null };
+  const stop = { id: 'item-1', needKind: 'dining', title: 'Example Grill', capability: 'details', status: 'available', position: 0, createdAt: new Date(), ...handoffFields };
+  let items: any[] = [stop];
+  plan.findUnique = async () => planFixture({ lifecycle: 'confirmed', expiresAt: null, latitude: 33.7812, longitude: -84.3831, items });
+  const created: any[] = [];
+  planItem.create = async ({ data }: any) => { created.push(data); return { id: `item-${created.length + 1}`, ...data }; };
+
+  const dropoff = { label: 'Example Grill', latitude: 33.7801, longitude: -84.3889 };
+  const ride = await caller().plans.addHandoff({ planId: 'plan-1', kind: 'ride', provider: 'lyft', dropoff });
+  assert.equal(ride.title, 'Ride to Example Grill · Lyft');
+  assert.deepEqual(
+    { needKind: created[0].needKind, capability: created[0].capability, status: created[0].status, provider: created[0].handoffProvider, position: created[0].position },
+    { needKind: 'mobility', capability: 'details', status: 'available', provider: 'lyft', position: 1 },
+    'a ride fills the Ride need, books nothing, and goes after the last stop',
+  );
+  assert.equal(created[0].placeId, undefined, 'a ride is not a place stop');
+
+  const car = await caller().plans.addHandoff({ planId: 'plan-1', kind: 'car', provider: 'turo' });
+  assert.equal(car.title, 'Car near Midtown · Turo');
+  assert.deepEqual([created[1].handoffLabel, created[1].handoffLat, created[1].handoffLng], [null, null, null], 'a car names no drop-off');
+
+  // The same line again is the one already there.
+  items = [stop, { ...stop, ...created[0], id: 'item-2', position: 1 }, { ...stop, ...created[1], id: 'item-3', position: 2 }];
+  assert.deepEqual(await caller().plans.addHandoff({ planId: 'plan-1', kind: 'ride', provider: 'lyft', dropoff }), { id: 'item-2', title: 'Ride to Example Grill · Lyft' });
+  assert.equal(created.length, 2);
+
+  await assert.rejects(() => guest().plans.addHandoff({ planId: 'plan-1', kind: 'car', provider: 'hertz' }), { code: 'NOT_FOUND' });
+  await assert.rejects(() => caller().plans.addHandoff({ planId: 'plan-1', kind: 'car', provider: 'empower' as any }));
+  await assert.rejects(() => caller().plans.addHandoff({ planId: 'plan-1', kind: 'ride', provider: 'turo' as any, dropoff }));
+
+  // The creator gets the provider link; a guest sees the line but not the Plan's precise point.
+  const read = await caller().plans.get({ planId: 'plan-1' });
+  const [rideLine, carLine] = [read.items[1].handoff, read.items[2].handoff];
+  assert.equal(rideLine?.kind, 'ride');
+  const rideUrl = new URL(rideLine!.url);
+  assert.equal(rideUrl.origin + rideUrl.pathname, 'https://ride.lyft.com/u');
+  assert.equal(rideUrl.searchParams.get('destination[latitude]'), '33.7801');
+  assert.equal(carLine?.label, 'Turo');
+  const carUrl = new URL(carLine!.url);
+  assert.equal(carUrl.origin + carUrl.pathname, 'https://turo.com/us/en/search');
+  assert.deepEqual([carUrl.searchParams.get('location'), carUrl.searchParams.get('latitude')], ['Midtown', '33.7812']);
+  assert.equal(read.items[0].handoff, null, 'a place stop has no ride link');
+  plan.findUnique = async () => planFixture({ lifecycle: 'confirmed', expiresAt: null, latitude: 33.7812, longitude: -84.3831, participants: [creatorSeat, { ...guestSeat, status: 'accepted' }], items });
+  assert.equal((await guest().plans.get({ planId: 'plan-1' })).items[1].handoff, null);
+
+  // "I booked it" works on a ride, records the pickup, and states no arrival.
+  let written: any = null;
+  planItem.update = async (args: any) => { written = args; return { id: args.where.id }; };
+  const pickup = new Date('2026-12-20T00:30:00Z');
+  await caller().plans.reportTableBooking({ planId: 'plan-1', itemId: 'item-2', booked: true, bookedFor: pickup });
+  assert.equal(written.data.guestBookedFor.toISOString(), pickup.toISOString());
+  assert.equal(written.data.arrivesAt, null);
+});

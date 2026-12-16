@@ -1345,6 +1345,14 @@ model PlanItem {
   /// when. Their word only: it never makes the item booked or issues a Pass.
   guestBookedAt       DateTime? @map("guest_booked_at")
   guestBookedFor      DateTime? @map("guest_booked_for")
+  /// A ride or car the guest books outside Bytspot: uber, lyft, turo, zipcar,
+  /// enterprise, hertz or avis. Never supply, and never `booked`; only the
+  /// guest's own report says it was booked.
+  handoffProvider     String?   @map("handoff_provider")
+  /// Where a ride drops off, as the guest chose it. Only a ride has one.
+  handoffLabel        String?   @map("handoff_label")
+  handoffLat          Float?    @map("handoff_lat")
+  handoffLng          Float?    @map("handoff_lng")
   /// The venue this stop is at, when one is known: a party's arrival venue,
   /// the Venue sharing a place item's Google place id, or a won offer's
   /// menu venue. Null means unknown. Nash reads it; guests do not.

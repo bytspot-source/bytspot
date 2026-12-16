@@ -1,7 +1,7 @@
 {
   "name": "bytspot-api",
   "version": "0.1.0",
-  "description": "Bytspot MVP backend — venues, crowd levels, rides, parking for Atlanta Midtown",
+  "description": "Bytspot MVP backend \u2014 venues, crowd levels, rides, parking for Atlanta Midtown",
   "private": true,
   "scripts": {
     "dev": "tsx watch src/index.ts",
@@ -54,6 +54,9 @@
     "@prisma/config": {
       "effect": "3.22.5",
       "deepmerge-ts": "8.0.2"
+    },
+    "passkit-generator": {
+      "joi": "17.13.9"
     }
   }
 }

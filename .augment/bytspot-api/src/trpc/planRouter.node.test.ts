@@ -2721,3 +2721,35 @@ test('a ride or car is a Plan line the guest books with the provider', async () 
   assert.equal(written.data.guestBookedFor.toISOString(), pickup.toISOString());
   assert.equal(written.data.arrivesAt, null);
 });
+
+test('rides and cars chosen while starting a Plan are created with it, after its stops', async () => {
+  const store = selectionStore();
+  const dropoff = { label: 'Corner Cafe', latitude: 33.75, longitude: -84.38 };
+  const pickup = new Date('2026-12-20T00:30:00Z');
+  const input = {
+    ...selectedCreate, areaLabel: 'Midtown', latitude: 33.78, longitude: -84.38,
+    bookableSelections: [coffeeSelection],
+    handoffs: [
+      { kind: 'ride' as const, provider: 'uber' as const, dropoff, booked: true, bookedFor: pickup },
+      { kind: 'car' as const, provider: 'zipcar' as const },
+      { kind: 'ride' as const, provider: 'uber' as const, dropoff },
+    ],
+  };
+  await caller().plans.createWithBookables(input);
+  const items = store.state.plan!.items;
+  assert.deepEqual(items.map((i: any) => [i.title, i.position]), [
+    ['Coffee', 0], ['Ride to Corner Cafe · Uber', 1], ['Car near Midtown · Zipcar', 2],
+  ], 'a repeated line is created once');
+  const [, ride, car] = items;
+  assert.deepEqual([ride.needKind, ride.capability, ride.status, ride.handoffProvider, ride.handoffLat], ['mobility', 'details', 'available', 'uber', 33.75]);
+  assert.ok(ride.guestBookedAt instanceof Date, 'booked during Start plan is the guest\u2019s report');
+  assert.equal(ride.guestBookedFor.toISOString(), pickup.toISOString());
+  assert.deepEqual([car.guestBookedAt, car.guestBookedFor, car.handoffLabel], [null, null, null]);
+
+  // A retry with the same key writes nothing; a different set of lines is a different request.
+  const state = structuredClone(store.state);
+  await caller().plans.createWithBookables(input);
+  assert.deepEqual(store.state, state);
+  await assert.rejects(caller().plans.createWithBookables({ ...input, handoffs: [] }), { code: 'CONFLICT' });
+  await assert.rejects(caller().plans.createWithBookables({ ...input, handoffs: [{ kind: 'car', provider: 'empower' as any }] }));
+});

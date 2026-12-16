@@ -691,6 +691,41 @@ const createPlanInput = z.object({
   partySize: z.number().int().min(1).max(200).optional(),
   needs: z.array(z.string().trim().min(1).max(40)).max(12).default([]),
 });
+const rideLineInput = z.object({
+  kind: z.literal('ride'),
+  provider: z.enum(RIDE_PROVIDERS),
+  dropoff: z.object({
+    label: filteredText(z.string().trim().min(1).max(80)),
+    latitude: z.number().finite().min(-90).max(90),
+    longitude: z.number().finite().min(-180).max(180),
+  }).strict(),
+});
+const carLineInput = z.object({ kind: z.literal('car'), provider: z.enum(CAR_PROVIDERS) });
+type HandoffLine = z.infer<typeof rideLineInput> | z.infer<typeof carLineInput>;
+
+/** Ride and car lines chosen while starting a Plan, with the guest's own report if they booked during it. */
+const draftHandoffsInput = z.array(z.discriminatedUnion('kind', [
+  rideLineInput.extend({ booked: z.boolean().optional(), bookedFor: z.coerce.date().optional() }).strict(),
+  carLineInput.extend({ booked: z.boolean().optional(), bookedFor: z.coerce.date().optional() }).strict(),
+])).max(4).default([]);
+
+function sameHandoffLine(item: { handoffProvider: string | null; handoffLabel: string | null; handoffLat: number | null; handoffLng: number | null }, line: HandoffLine) {
+  if (item.handoffProvider !== line.provider) return false;
+  return line.kind === 'car'
+    || (item.handoffLabel === line.dropoff.label && item.handoffLat === line.dropoff.latitude && item.handoffLng === line.dropoff.longitude);
+}
+
+/** A ride or car line as a reference item: no supply, no place, never booked. */
+function handoffItemData(line: HandoffLine, areaLabel: string | null) {
+  const ride = line.kind === 'ride' ? line.dropoff : null;
+  return {
+    needKind: HANDOFF_NEED, capability: 'details', status: 'available',
+    title: line.kind === 'ride' ? rideTitle(line.provider, line.dropoff.label) : carTitle(line.provider, areaLabel),
+    handoffProvider: line.provider,
+    handoffLabel: ride?.label ?? null, handoffLat: ride?.latitude ?? null, handoffLng: ride?.longitude ?? null,
+  };
+}
+
 const bookableSelectionsInput = z.array(z.object({
   sourceKind: z.enum(['coffeeSpot', 'party', 'listedPlace', 'googlePlace']),
   sourceId: z.string().trim().min(1).max(255),
@@ -976,17 +1011,21 @@ export const planRouter = router({
 
   createWithBookables: protectedProcedure
     .use(rateLimitMiddleware({ windowMs: 60_000, max: 12, label: 'plan-create' }))
-    .input(createPlanInput.extend({ bookableSelections: bookableSelectionsInput }).strict())
+    .input(createPlanInput.extend({ bookableSelections: bookableSelectionsInput, handoffs: draftHandoffsInput }).strict())
     .mutation(async ({ ctx, input }) => {
       if (input.startsAt && input.endsAt && input.endsAt <= input.startsAt) {
         throw new TRPCError({ code: 'BAD_REQUEST', message: 'A Plan cannot end before it starts.' });
       }
       assertLocation(input.latitude, input.longitude);
-      const { bookableSelections } = input;
-      const planInput = normalizedPlanPayload(input);
+      const { bookableSelections, handoffs: requestedHandoffs, ...planFields } = input;
+      const handoffs = requestedHandoffs.filter((line, index) =>
+        requestedHandoffs.findIndex((other) => other.kind === line.kind && sameHandoffLine(handoffItemData(other, null), line)) === index);
+      const planInput = normalizedPlanPayload(planFields);
+      // Lines join the hash only when sent, so a request from an app without them hashes as before.
       const bookableCreationHash = createHash('sha256').update(JSON.stringify({
         version: 1, ...planInput,
         bookableSelections: bookableSelections.map(selectionKeyFor).sort(),
+        ...(handoffs.length ? { handoffs } : {}),
       })).digest('hex');
       let places = new Map<string, ResolvedPlace>();
       if (bookableSelections.some((s) => s.sourceKind === 'googlePlace')) {
@@ -1028,7 +1067,19 @@ export const planRouter = router({
           expiresAt: input.startsAt ?? new Date(Date.now() + PROPOSED_PLAN_TTL_MS),
           participants: { create: { userId: ctx.user.userId, role: 'creator', status: 'accepted', respondedAt: new Date() } },
         } });
-        await insertBookableSelections(tx, plan.id, supplies);
+        const inserted = await insertBookableSelections(tx, plan.id, supplies);
+        if (handoffs.length) {
+          const reportedAt = new Date();
+          // A new Plan's selections take positions 0..n-1; its lines follow them.
+          const first = inserted.ids.length;
+          for (const [index, line] of handoffs.entries()) {
+            await tx.planItem.create({ data: {
+              planId: plan.id, ...handoffItemData(line, plan.areaLabel), position: first + index,
+              guestBookedAt: line.booked ? reportedAt : null,
+              guestBookedFor: line.booked ? line.bookedFor ?? null : null,
+            } });
+          }
+        }
         return { id: plan.id };
       }, 'Another change to this Plan is in flight. Retry with the same idempotency key.');
     }),
@@ -2029,17 +2080,8 @@ export const planRouter = router({
   addHandoff: protectedProcedure
     .use(rateLimitMiddleware({ windowMs: 60_000, max: 30, label: 'plan-add-handoff' }))
     .input(z.discriminatedUnion('kind', [
-      z.object({
-        planId: z.string().min(1),
-        kind: z.literal('ride'),
-        provider: z.enum(RIDE_PROVIDERS),
-        dropoff: z.object({
-          label: filteredText(z.string().trim().min(1).max(80)),
-          latitude: z.number().finite().min(-90).max(90),
-          longitude: z.number().finite().min(-180).max(180),
-        }).strict(),
-      }).strict(),
-      z.object({ planId: z.string().min(1), kind: z.literal('car'), provider: z.enum(CAR_PROVIDERS) }).strict(),
+      rideLineInput.extend({ planId: z.string().min(1) }).strict(),
+      carLineInput.extend({ planId: z.string().min(1) }).strict(),
     ]))
     .mutation(async ({ ctx, input }) => {
       let addedTitle: string | null = null;
@@ -2047,22 +2089,14 @@ export const planRouter = router({
         addedTitle = null;
         const plan = await loadPlanForCreator(input.planId, ctx.user.userId, tx);
         assertPlanMutable(plan, new Date());
-        const ride = input.kind === 'ride' ? input.dropoff : null;
-        const existing = plan.items.find((item) => item.status !== 'cancelled'
-          && item.handoffProvider === input.provider
-          && (ride === null || (item.handoffLabel === ride.label && item.handoffLat === ride.latitude && item.handoffLng === ride.longitude)));
+        const { planId: _planId, ...line } = input;
+        const existing = plan.items.find((item) => item.status !== 'cancelled' && sameHandoffLine(item, line));
         if (existing) return { id: existing.id, title: existing.title, url: handoffView(existing, plan)?.url ?? null };
-        const title = input.kind === 'ride' ? rideTitle(input.provider, input.dropoff.label) : carTitle(input.provider, plan.areaLabel);
         const sequence = sequenceForAppend(plan.items);
         await applyPositionRepairs(tx, sequence.repairs);
-        const item = await tx.planItem.create({ data: {
-          planId: plan.id, needKind: HANDOFF_NEED, title, capability: 'details', status: 'available',
-          handoffProvider: input.provider,
-          handoffLabel: ride?.label ?? null, handoffLat: ride?.latitude ?? null, handoffLng: ride?.longitude ?? null,
-          position: sequence.position,
-        } });
-        addedTitle = title;
-        return { id: item.id, title, url: handoffView(item, plan)?.url ?? null };
+        const item = await tx.planItem.create({ data: { planId: plan.id, ...handoffItemData(line, plan.areaLabel), position: sequence.position } });
+        addedTitle = item.title;
+        return { id: item.id, title: item.title, url: handoffView(item, plan)?.url ?? null };
       }, 'Another change to this Plan is in flight. Try again.');
       if (addedTitle) dispatchPlanItemAdded({ planId: input.planId, actorUserId: ctx.user.userId, itemTitles: [addedTitle] });
       return result;

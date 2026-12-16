@@ -37,7 +37,9 @@
     "helmet": "^8.0.0",
     "ioredis": "^5.4.2",
     "jsonwebtoken": "^9.0.2",
+    "node-forge": "^1.4.5",
     "openai": "^6.25.0",
+    "passkit-generator": "^3.7.1",
     "prisma": "^6.4.1",
     "resend": "^6.9.3",
     "stripe": "^20.4.0",
@@ -52,6 +54,9 @@
     "@prisma/config": {
       "effect": "3.22.5",
       "deepmerge-ts": "8.0.2"
+    },
+    "passkit-generator": {
+      "joi": "17.13.9"
     }
   }
 }

@@ -28,6 +28,7 @@ import { MAX_REQUEST_NOTES_PER_TICKET } from '../services/partyRequestNotes';
 import { musicInput, musicListing, musicSetTimeProblem, storedMusic } from '../services/partyMusic';
 import { assertPaidCheckoutAllowedForTrpc } from '../lib/paidCheckout';
 import { filteredText } from '../lib/contentFilter';
+import { partyWalletPass, walletPassConfigured } from '../services/walletPass';
 
 const maxAlbumImages = 6;
 const partyKinds = ['listening-party', 'comedy-night', 'premiere', 'private-party', 'fan-meetup', 'release-party', 'pop-up'] as const;
@@ -1130,6 +1131,40 @@ export const hostDestinationsRouter = router({
 
 const GUEST_ROOM_PAGE = 50;
 
+/** A published party and this user's admitted guest row, or the refusal the guest sees. */
+async function admittedGuest(partyId: string, userId: string) {
+  const party = await db.party.findFirst({
+    where: { id: partyId, status: 'published' },
+    select: { id: true, title: true, startsAt: true, endsAt: true, venueName: true, locationDisclosure: true },
+  });
+  if (!party) throw new TRPCError({ code: 'NOT_FOUND', message: 'Party Pass not found.' });
+  const guest = await db.partyGuest.findUnique({ where: { partyId_userId: { partyId: party.id, userId } } });
+  if (!guest?.accessGranted) throw new TRPCError({ code: 'FORBIDDEN', message: 'Party access is required before an attendee credential is issued.' });
+  return { party, guest };
+}
+
+/**
+ * The guest's opaque bearer credential (32 random bytes, base64url — exactly
+ * 43 characters), issued once and then reused. Only the host consumes it at
+ * the door through events.control.checkIn.
+ */
+export async function issueAttendeeCredential(guest: { id: string; credential: string | null }): Promise<string> {
+  if (guest.credential) return guest.credential;
+  for (let attempt = 0; attempt < 3; attempt++) {
+    const credential = randomBytes(32).toString('base64url');
+    try {
+      const updated = await db.partyGuest.updateMany({ where: { id: guest.id, credential: null }, data: { credential } });
+      if (updated.count === 1) return credential;
+      break;
+    } catch (error) {
+      if (!isUniqueConstraint(error) || attempt === 2) throw error;
+    }
+  }
+  const issued = await db.partyGuest.findUnique({ where: { id: guest.id } });
+  if (issued?.credential) return issued.credential;
+  throw new TRPCError({ code: 'INTERNAL_SERVER_ERROR', message: 'Attendee credential issuance failed.' });
+}
+
 export const partyPassRouter = router({
   /**
    * Rooms this guest was admitted to and that are now over: the way back to a
@@ -1224,24 +1259,33 @@ export const partyPassRouter = router({
     .use(rateLimitMiddleware({ windowMs: 60_000, max: 10, label: 'party-attendee-credential' }))
     .input(z.object({ partyId: z.string().min(1).max(128) }))
     .mutation(async ({ ctx, input }) => {
-      const party = await db.party.findFirst({ where: { id: input.partyId, status: 'published' }, select: { id: true } });
-      if (!party) throw new TRPCError({ code: 'NOT_FOUND', message: 'Party Pass not found.' });
-      const guest = await db.partyGuest.findUnique({ where: { partyId_userId: { partyId: party.id, userId: ctx.user.userId } } });
-      if (!guest?.accessGranted) throw new TRPCError({ code: 'FORBIDDEN', message: 'Party access is required before an attendee credential is issued.' });
-      if (guest.credential) return { partyId: party.id, attendeeCredential: guest.credential };
-      for (let attempt = 0; attempt < 3; attempt++) {
-        const credential = randomBytes(32).toString('base64url');
-        try {
-          const updated = await db.partyGuest.updateMany({ where: { id: guest.id, credential: null }, data: { credential } });
-          if (updated.count === 1) return { partyId: party.id, attendeeCredential: credential };
-          break;
-        } catch (error) {
-          if (!isUniqueConstraint(error) || attempt === 2) throw error;
-        }
-      }
-      const issued = await db.partyGuest.findUnique({ where: { id: guest.id } });
-      if (issued?.credential) return { partyId: party.id, attendeeCredential: issued.credential };
-      throw new TRPCError({ code: 'INTERNAL_SERVER_ERROR', message: 'Attendee credential issuance failed.' });
+      const { party, guest } = await admittedGuest(input.partyId, ctx.user.userId);
+      return { partyId: party.id, attendeeCredential: await issueAttendeeCredential(guest) };
+    }),
+
+  /**
+   * The guest's pass for Apple Wallet, as a signed .pkpass in base64. It
+   * carries the same credential as the app's door QR, so the door admits
+   * either one, once. The serial is the guest row, so adding it again
+   * replaces the pass in Wallet rather than adding a second one.
+   */
+  walletPass: protectedProcedure
+    .use(rateLimitMiddleware({ windowMs: 60_000, max: 10, label: 'party-wallet-pass' }))
+    .input(z.object({ partyId: z.string().min(1).max(128) }))
+    .mutation(async ({ ctx, input }) => {
+      if (!walletPassConfigured()) throw new TRPCError({ code: 'PRECONDITION_FAILED', message: 'Apple Wallet is not available yet.' });
+      const { party, guest } = await admittedGuest(input.partyId, ctx.user.userId);
+      const credential = await issueAttendeeCredential(guest);
+      const pkpass = await partyWalletPass({
+        serialNumber: guest.id,
+        partyId: party.id,
+        title: party.title,
+        startsAt: party.startsAt,
+        expiresAt: partyEndedAt(party),
+        locationLabel: party.locationDisclosure === 'public' ? party.venueName : null,
+        credential,
+      });
+      return { partyId: party.id, pkpass: pkpass.toString('base64') };
     }),
 });
 

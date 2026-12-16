@@ -2187,3 +2187,85 @@ test('REA location: an after-hours session address follows the Party disclosure 
   assert.equal(open.sessions[0].venueName, 'Secret Loft');
   assert.equal(open.sessions[0].placeWithheld, false);
 });
+
+/** A throwaway Pass Type ID certificate, exported the way Keychain does. */
+function testWalletCertificate(password: string): string {
+  // eslint-disable-next-line @typescript-eslint/no-require-imports
+  const forge = require('node-forge');
+  const { privateKey } = require('node:crypto').generateKeyPairSync('rsa', { modulusLength: 2048 });
+  const key = forge.pki.privateKeyFromPem(privateKey.export({ type: 'pkcs1', format: 'pem' }));
+  const cert = forge.pki.createCertificate();
+  cert.publicKey = forge.pki.setRsaPublicKey(key.n, key.e);
+  cert.serialNumber = '01';
+  cert.validity.notBefore = new Date(Date.now() - 60_000);
+  cert.validity.notAfter = new Date(Date.now() + 86_400_000);
+  const subject = [{ name: 'commonName', value: 'Pass Type ID: pass.com.bytspot.app' }];
+  cert.setSubject(subject);
+  cert.setIssuer(subject);
+  cert.sign(key, forge.md.sha256.create());
+  const p12 = forge.pkcs12.toPkcs12Asn1(key, cert, password, { algorithm: '3des' });
+  return forge.util.encode64(forge.asn1.toDer(p12).getBytes());
+}
+
+const walletParty = {
+  id: 'party-1', title: 'First Listen', startsAt: new Date('2026-12-20T01:00:00Z'), endsAt: null,
+  venueName: 'Sample Venue', locationDisclosure: 'public',
+};
+
+function passJson(pkpassBase64: string): any {
+  // Entries are stored uncompressed, so pass.json is readable in place.
+  const text = Buffer.from(pkpassBase64, 'base64').toString('latin1');
+  const start = text.indexOf('{"formatVersion"');
+  assert.ok(start >= 0, 'pass.json is in the archive');
+  let depth = 0;
+  for (let i = start; i < text.length; i++) {
+    if (text[i] === '{') depth++;
+    if (text[i] === '}' && --depth === 0) return JSON.parse(text.slice(start, i + 1));
+  }
+  assert.fail('pass.json is not complete');
+}
+
+test('a Wallet pass is refused until the certificate is configured', async () => {
+  const saved = { p12: config.applePassCertP12Base64, password: config.applePassCertPassword };
+  (config as any).applePassCertP12Base64 = '';
+  try {
+    await assert.rejects(() => caller().events.pass.walletPass({ partyId: 'party-1' }), { code: 'PRECONDITION_FAILED' });
+  } finally {
+    (config as any).applePassCertP12Base64 = saved.p12;
+    (config as any).applePassCertPassword = saved.password;
+  }
+});
+
+test('a Wallet pass carries the door credential, and only an admitted guest gets one', async () => {
+  (config as any).applePassCertPassword = 'test-pass-password';
+  (config as any).applePassCertP12Base64 = testWalletCertificate('test-pass-password');
+  party.findFirst = async () => walletParty;
+
+  partyGuest.findUnique = async () => ({ id: 'guest-1', accessGranted: false, credential: null });
+  await assert.rejects(() => caller().events.pass.walletPass({ partyId: 'party-1' }), { code: 'FORBIDDEN' });
+
+  const credential = 'A'.repeat(43);
+  partyGuest.findUnique = async () => ({ id: 'guest-1', accessGranted: true, credential });
+  const { partyId, pkpass } = await caller().events.pass.walletPass({ partyId: 'party-1' });
+  assert.equal(partyId, 'party-1');
+  const archive = Buffer.from(pkpass, 'base64');
+  assert.equal(archive.subarray(0, 2).toString(), 'PK');
+  for (const entry of ['pass.json', 'manifest.json', 'signature', 'icon.png']) assert.ok(archive.includes(entry), entry);
+
+  const json = passJson(pkpass);
+  assert.equal(json.passTypeIdentifier, 'pass.com.bytspot.app');
+  assert.equal(json.teamIdentifier, 'MK4J6M36S8');
+  assert.equal(json.serialNumber, 'guest-1');
+  assert.deepEqual(json.userInfo, { partyId: 'party-1' });
+  assert.equal(json.barcodes[0].altText, undefined, 'the credential is never printed');
+  assert.deepEqual(json.barcodes[0], { message: credential, format: 'PKBarcodeFormatQR', messageEncoding: 'iso-8859-1' });
+  assert.equal(json.eventTicket.primaryFields[0].value, 'First Listen');
+  assert.equal(json.eventTicket.auxiliaryFields[0].value, 'Sample Venue');
+  assert.equal(Date.parse(json.expirationDate), Date.parse('2026-12-20T07:00:00Z'), 'a party without an end expires six hours after it starts');
+  assert.equal(json.eventTicket.secondaryFields[0].value, '2026-12-20T01:00:00Z');
+  assert.equal((await caller().events.pass.attendeeCredential({ partyId: 'party-1' })).attendeeCredential, credential, 'the app QR and the Wallet QR are the same');
+
+  party.findFirst = async () => ({ ...walletParty, locationDisclosure: 'after-rsvp' });
+  const hidden = passJson((await caller().events.pass.walletPass({ partyId: 'party-1' })).pkpass);
+  assert.deepEqual(hidden.eventTicket.auxiliaryFields ?? [], [], 'a venue the host kept private is not on the pass');
+});

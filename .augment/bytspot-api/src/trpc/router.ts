@@ -104,6 +104,7 @@ import { adminGrowthRouter } from './adminGrowthRouter';
 import { pitchRouter } from './pitchRouter';
 import { homeRouter } from './homeRouter';
 import { adminVendorsRouter } from './adminVendorsRouter';
+import { adminHostBandsRouter } from './adminHostBandsRouter';
 import { adminSafetyRouter } from './adminSafetyRouter';
 import { safetyRouter } from './safetyRouter';
 import { salesRouter } from './salesRouter';
@@ -1696,6 +1697,7 @@ const providersRouter = router({
 const adminRouter = router({
   places: adminPlacesRouter,
   vendors: adminVendorsRouter,
+  hostBands: adminHostBandsRouter,
   growth: adminGrowthRouter,
   safety: adminSafetyRouter,
   /** admin.platformFee query — the live rate plus recent changes. */

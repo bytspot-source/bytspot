@@ -1371,13 +1371,38 @@ async function partyFeedbackAggregate(partyId: string): Promise<{ count: number;
   return { count: agg._count._all, average: average === null ? null : Math.round(average * 10) / 10 };
 }
 
-async function hostControlledParty(partyId: string, userId: string) {
+export async function hostControlledParty(partyId: string, userId: string) {
   const party = await db.party.findFirst({ where: { id: partyId, hostUserId: userId, status: 'published' } });
   if (!party) throw new TRPCError({ code: 'NOT_FOUND', message: 'Published Party not found for this host.' });
   return party;
 }
 
-const attendeeCredentialInput = z.string().regex(/^[A-Za-z0-9_-]{43}$/, 'Attendee credentials are 43 base64url characters.');
+export const attendeeCredentialInput = z.string().regex(/^[A-Za-z0-9_-]{43}$/, 'Attendee credentials are 43 base64url characters.');
+
+/**
+ * The door's one check-in, shared by a pass scan and a band tap, so a guest is
+ * admitted once whichever they show. A guest of another Party is
+ * indistinguishable from an unknown one.
+ */
+export async function admitAtDoor(party: Awaited<ReturnType<typeof hostControlledParty>>, where: Prisma.PartyGuestWhereUniqueInput) {
+  const { arrivedName, ...result } = await serializableTransaction(async (tx) => {
+    const guest = await tx.partyGuest.findUnique({ where, include: { user: { select: { name: true } } } });
+    if (!guest || guest.partyId !== party.id || !guest.accessGranted) {
+      throw new TRPCError({ code: 'NOT_FOUND', message: 'That attendee credential is not recognized for this Party.' });
+    }
+    if (guest.status === 'checked-in') throw new TRPCError({ code: 'CONFLICT', message: 'This attendee has already been checked in.' });
+    await assertMemberAge(guest.userId, minimumAgeFor(partyAgeRule(party.templateConfig)));
+    await assertLiveBottleLicences(party.id);
+    const updated = await tx.partyGuest.updateMany({
+      where: { id: guest.id, status: { not: 'checked-in' }, accessGranted: true },
+      data: { status: 'checked-in', checkedInAt: new Date() },
+    });
+    if (updated.count !== 1) throw new TRPCError({ code: 'CONFLICT', message: 'This attendee has already been checked in.' });
+    return { status: 'checked-in' as const, guestName: guest.user.name ?? 'Bytspot member', arrivedName: guest.user.name ?? null };
+  }, 'Door check-in conflicted. Please retry.');
+  dispatchPartyAlert(alertHostOfDoorArrival({ partyId: party.id, guestName: arrivedName }));
+  return result;
+}
 
 export const partyControlRouter = router({
   /**
@@ -1713,29 +1738,7 @@ export const partyControlRouter = router({
     .input(z.object({ partyId: z.string().min(1).max(128), attendeeCredential: attendeeCredentialInput }))
     .mutation(async ({ ctx, input }) => {
       const party = await hostControlledParty(input.partyId, ctx.user.userId);
-      return serializableTransaction(async (tx) => {
-        const guest = await tx.partyGuest.findUnique({
-          where: { credential: input.attendeeCredential },
-          include: { user: { select: { name: true } } },
-        });
-        // A credential from another Party must be indistinguishable from an
-        // unknown credential.
-        if (!guest || guest.partyId !== party.id || !guest.accessGranted) {
-          throw new TRPCError({ code: 'NOT_FOUND', message: 'That attendee credential is not recognized for this Party.' });
-        }
-        if (guest.status === 'checked-in') throw new TRPCError({ code: 'CONFLICT', message: 'This attendee has already been checked in.' });
-        await assertMemberAge(guest.userId, minimumAgeFor(partyAgeRule(party.templateConfig)));
-        await assertLiveBottleLicences(party.id);
-        const updated = await tx.partyGuest.updateMany({
-          where: { id: guest.id, status: { not: 'checked-in' }, accessGranted: true },
-          data: { status: 'checked-in', checkedInAt: new Date() },
-        });
-        if (updated.count !== 1) throw new TRPCError({ code: 'CONFLICT', message: 'This attendee has already been checked in.' });
-        return { status: 'checked-in' as const, guestName: guest.user.name ?? 'Bytspot member', arrivedName: guest.user.name ?? null };
-      }, 'Door check-in conflicted. Please retry.').then(({ arrivedName, ...result }) => {
-        dispatchPartyAlert(alertHostOfDoorArrival({ partyId: party.id, guestName: arrivedName }));
-        return result;
-      });
+      return admitAtDoor(party, { credential: input.attendeeCredential });
     }),
 });
 

@@ -4,6 +4,7 @@ import { Prisma } from '@prisma/client';
 import { config } from '../config';
 import { db } from '../lib/db';
 import { adminVendorsRouter } from './adminVendorsRouter';
+import { adminHostBandsRouter } from './adminHostBandsRouter';
 import { resetLocalRateLimitForTests } from './trpc';
 
 const originalTransaction = db.$transaction;
@@ -171,4 +172,22 @@ test('vendor decisions enforce admin identity before touching a business', async
   }
   assert.equal(reads, 0);
   await assert.rejects(() => caller().pause({ sellerId: 'missing' }), { code: 'NOT_FOUND' });
+});
+
+test('admin assigns a band range to a host by their account email, and nobody else can', async () => {
+  const hostBands = (userId = 'menu-admin') => adminHostBandsRouter.createCaller({ user: { userId, email: `${userId}@example.test` }, clientRateLimitKey: `bands-${userId}` });
+  const range = { email: '  Host@Example.TEST ', from: 'BYT424-0301', to: 'BYT424-0302' };
+  let lookedUp: any;
+  stubModel(db.user, 'findFirst', async ({ where }: any) => { lookedUp = where; return where.email === 'host@example.test' ? { id: 'host-1', email: where.email } : null; });
+  stubModel(db.vendorBand, 'findMany', async () => []);
+  stubModel(db.hostBand, 'findMany', async () => []);
+  let created: any[] = [];
+  stubModel(db.hostBand, 'createMany', async ({ data }: any) => { created = data; return { count: data.length }; });
+
+  await assert.rejects(() => hostBands('someone').assign(range), (error: any) => ['FORBIDDEN', 'UNAUTHORIZED'].includes(error.code));
+  assert.deepEqual(await hostBands().assign(range), { added: 2, alreadyHere: 0 });
+  assert.deepEqual(lookedUp, { email: 'host@example.test', deletedAt: null });
+  assert.deepEqual(created.map((row) => [row.serial, row.hostUserId]), [['BYT424-0301', 'host-1'], ['BYT424-0302', 'host-1']]);
+  await assert.rejects(() => hostBands().assign({ ...range, email: 'nobody@example.test' }), { code: 'NOT_FOUND' });
+  await assert.rejects(() => hostBands().assign({ ...range, to: 'BYT999-0302' }), (error: any) => error.code === 'BAD_REQUEST' && /same start/.test(error.message));
 });

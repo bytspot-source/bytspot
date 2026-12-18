@@ -23,6 +23,7 @@ import {
   secureBand,
 } from './bands';
 import { authAnswer, authFinish, changeKey, enableSdm, fullCommand, ndefTemplate, readNdefUrl, responseVerified } from './ntag424';
+import { activateHostBand, activateHostBandInput, assignHostBands, guestForHostBand, linkHostBand, releaseHostBands, secureHostBand } from '../services/hostBands';
 import { aesCmac, itemKeys, parseSunCode, verifySun } from './sun';
 
 const vendorBand = db.vendorBand as any;
@@ -30,6 +31,7 @@ const vendorLocation = db.vendorLocation as any;
 const vendorTicketOrder = db.vendorTicketOrder as any;
 const offer = db.offer as any;
 const vendorBandVisit = db.vendorBandVisit as any;
+const hostBand = db.hostBand as any;
 
 const now = new Date('2026-10-18T20:00:00Z');
 const showEnds = new Date('2026-10-19T02:00:00Z');
@@ -72,6 +74,10 @@ beforeEach(() => {
   vendorBand.createMany = async (input: any) => ({ count: input.data.length });
   vendorBand.count = async () => 0;
   vendorBand.deleteMany = async () => ({ count: 0 });
+  hostBand.findMany = async () => [];
+  hostBand.createMany = async (input: any) => ({ count: input.data.length });
+  hostBand.count = async () => 0;
+  hostBand.deleteMany = async () => ({ count: 0 });
   vendorLocation.findFirst = async () => ({ id: 'loc-1' });
   vendorTicketOrder.findFirst = async () => ({ userId: 'guest-1', ticket: { locationId: 'loc-1', endsAt: showEnds } });
   vendorTicketOrder.findMany = async () => [];
@@ -742,4 +748,141 @@ test('securing refuses another company\'s keys, another chip, a changed state an
   await assert.rejects(() => secureBand('seller-1', { band: 'BYT424-0301', uid: CHIP }, now), /marked lost/);
   (config as { bandSunMasterKey: string }).bandSunMasterKey = '';
   await assert.rejects(() => secureBand('seller-1', { band: 'BYT424-0301', uid: CHIP }, now), /not set up yet/);
+});
+
+/* ── Host bands ───────────────────────────────────────────────────────── */
+
+const partyEnds = new Date('2026-10-19T04:00:00Z');
+
+function hostRow(over: Record<string, unknown> = {}) {
+  return {
+    id: 'hb-1', serial: 'BYT424-0301', hostUserId: 'host-1', form: 'band', state: 'assigned', assignedByUserId: 'admin-1',
+    activatedAt: null, lostAt: null, holderUserId: null, partyId: null, linkedAt: null, linkedUntil: null,
+    sunUid: null, sunCounter: null, securedAt: null, lastTapAt: null, holder: null, party: null, ...over,
+  };
+}
+
+const sameTime = (a: unknown, b: unknown) => (a instanceof Date ? a.getTime() : a) === (b instanceof Date ? b.getTime() : b);
+
+/** One host band, kept in memory, honouring the conditions the service writes with. */
+function hostStore(over: Record<string, unknown> = {}) {
+  let band: any = hostRow(over);
+  hostBand.findFirst = async ({ where }: any) =>
+    (where.serial && where.serial !== band.serial) || (where.hostUserId && where.hostUserId !== band.hostUserId) || (where.id && where.id !== band.id)
+      ? null : { ...band };
+  hostBand.findUniqueOrThrow = async () => ({ ...band });
+  hostBand.updateMany = async ({ where, data }: any) => {
+    const holds =
+      (!where.hostUserId || where.hostUserId === band.hostUserId)
+      && (where.state === undefined || (typeof where.state === 'string' ? band.state === where.state : band.state !== where.state.not))
+      && (!('holderUserId' in where) || where.holderUserId === band.holderUserId)
+      && (!('linkedUntil' in where) || sameTime(where.linkedUntil, band.linkedUntil))
+      && (!('securedAt' in where) || band.securedAt === null)
+      && (!('sunUid' in where) || where.sunUid === band.sunUid)
+      && (!('sunCounter' in where) || (where.sunCounter === null ? band.sunCounter === null : band.sunCounter < where.sunCounter.lt));
+    if (!holds) return { count: 0 };
+    band = { ...band, ...data };
+    return { count: 1 };
+  };
+  return () => band;
+}
+
+test('a host is given a range only when no business and no other host holds any of it', async () => {
+  vendorBand.findMany = async () => [{ serial: 'BYT424-0305' }];
+  await assert.rejects(() => assignHostBands('host-1', 'admin-1', 'BYT424-0301', 'BYT424-0310'), /belongs to a business: BYT424-0305/);
+  vendorBand.findMany = async () => [];
+  hostBand.findMany = async () => [{ serial: 'BYT424-0302', hostUserId: 'host-2' }, { serial: 'BYT424-0301', hostUserId: 'host-1' }];
+  await assert.rejects(() => assignHostBands('host-1', 'admin-1', 'BYT424-0301', 'BYT424-0310'), /belongs to another host: BYT424-0302/);
+  hostBand.findMany = async () => [{ serial: 'BYT424-0301', hostUserId: 'host-1' }];
+  let data: any[] = [];
+  hostBand.createMany = async (input: any) => { data = input.data; assert.equal(input.skipDuplicates, true); return { count: input.data.length - 1 }; };
+  assert.deepEqual(await assignHostBands('host-1', 'admin-1', 'BYT424-0301', 'BYT424-0303'), { added: 2, alreadyHere: 1 });
+  assert.deepEqual(data[0], { serial: 'BYT424-0301', hostUserId: 'host-1', assignedByUserId: 'admin-1' });
+
+  // And a business is never given a band a host holds.
+  hostBand.findMany = async () => [{ serial: 'BYT424-0303' }];
+  await assert.rejects(() => assignBands('seller-1', 'admin-1', 'BYT424-0301', 'BYT424-0303'), /belongs to a host: BYT424-0303/);
+});
+
+test('releasing takes back only the host\'s bands that were never set up', async () => {
+  let where: any;
+  hostBand.count = async () => 5;
+  hostBand.deleteMany = async (input: any) => { where = input.where; return { count: 3 }; };
+  assert.deepEqual(await releaseHostBands('host-1', 'BYT424-0301', 'BYT424-0305'), { released: 3, kept: 2 });
+  assert.equal(where.hostUserId, 'host-1');
+  assert.equal(where.state, 'assigned');
+});
+
+test('a host sets a band up as a band or an event fob, and nothing else', async () => {
+  for (const form of ['card', 'key_fob', 'epoxy']) assert.equal(activateHostBandInput.safeParse({ band: 'BYT424-0301', form }).success, false, form);
+  const band = hostStore();
+  const { band: dto, alreadyActive } = await activateHostBand('host-1', { band: 'bytspot.app/BYT424-0301', form: 'event_fob' }, now);
+  assert.deepEqual([dto.state, dto.form, alreadyActive], ['active', 'event_fob', false]);
+  assert.equal(band().activatedAt.getTime(), now.getTime());
+  assert.equal((await activateHostBand('host-1', { band: 'BYT424-0301', form: 'event_fob' }, now)).alreadyActive, true);
+  await assert.rejects(() => activateHostBand('host-2', { band: 'BYT424-0301', form: 'band' }, now), /not one of your bands/);
+
+  hostStore({ state: 'active', form: 'band', holderUserId: 'guest-1', partyId: 'party-1', linkedAt: now, linkedUntil: partyEnds });
+  await assert.rejects(() => activateHostBand('host-1', { band: 'BYT424-0301', form: 'event_fob' }, now), /linked to a guest until the party ends/);
+  hostStore({ state: 'lost' });
+  await assert.rejects(() => activateHostBand('host-1', { band: 'BYT424-0301', form: 'band' }, now), /marked lost/);
+});
+
+test('a host\'s band is secured from the phone, and its run is bound to that host', async () => {
+  const band = hostStore({ state: 'active' });
+  const chip = new Chip();
+  let state: string | undefined;
+  let responses: string[] | undefined;
+  let secured: any;
+  for (let round = 0; round < 12 && !secured; round++) {
+    const step = await secureHostBand('host-1', { band: 'https://bytspot.app/BYT424-0301', uid: chip.uid, state, responses }, now);
+    if ('band' in step) { secured = step.band; break; }
+    if (round === 1) {
+      await assert.rejects(() => secureHostBand('host-2', { band: 'BYT424-0301', uid: chip.uid, state: step.state, responses: [] }, now), /not one of your bands/);
+    }
+    responses = [];
+    for (const apdu of step.apdus) {
+      const reply = chip.transmit(Buffer.from(apdu, 'hex'));
+      responses.push(reply.toString('hex'));
+      if (!['9000', '9100', '91AF'].includes(reply.subarray(-2).toString('hex').toUpperCase())) break;
+    }
+    state = step.state;
+  }
+  assert.equal(secured?.secured, true);
+  assert.equal(band().sunUid, CHIP);
+  const keys = itemKeys(Buffer.from(MASTER, 'hex'), 'BYT424-0301');
+  assert.deepEqual(chip.keys.slice(0, 3), [keys.appKey, keys.fileKey, keys.metaKey], 'a host band holds the same item keys as any other');
+});
+
+test('at the door a band links to one guest until the party ends, and a tap finds them', async () => {
+  const band = hostStore({ state: 'active', securedAt: now, sunUid: CHIP, sunCounter: 1 });
+  const link = { hostUserId: 'host-1', partyId: 'party-1', partyEndsAt: partyEnds, guestUserId: 'guest-1', now };
+  const linked = await linkHostBand({ ...link, band: tapLink(2) });
+  assert.deepEqual([band().holderUserId, band().partyId], ['guest-1', 'party-1']);
+  assert.equal(band().linkedUntil.getTime(), partyEnds.getTime(), 'the link ends with the party');
+  assert.equal(linked.secured, true);
+  await assert.rejects(() => linkHostBand({ ...link, band: tapLink(2) }), /already used/);
+  await assert.rejects(() => linkHostBand({ ...link, band: 'BYT424-0301' }), /printed number is not enough/);
+  await assert.rejects(() => linkHostBand({ ...link, guestUserId: 'guest-2', band: tapLink(3) }), /linked to another guest/);
+
+  assert.deepEqual((await guestForHostBand({ hostUserId: 'host-1', partyId: 'party-1', band: tapLink(4), now })).guestUserId, 'guest-1');
+  await assert.rejects(() => guestForHostBand({ hostUserId: 'host-1', partyId: 'party-2', band: tapLink(5), now }), /not linked to a guest of this party/);
+
+  // After the party, the band is free for the next one.
+  const later = new Date(partyEnds.getTime() + 60_000);
+  await assert.rejects(() => guestForHostBand({ hostUserId: 'host-1', partyId: 'party-1', band: tapLink(6), now: later }), /not linked to a guest/);
+  const nextEnds = new Date(later.getTime() + 6 * 3_600_000);
+  await linkHostBand({ ...link, partyId: 'party-2', partyEndsAt: nextEnds, guestUserId: 'guest-2', band: tapLink(7), now: later });
+  assert.deepEqual([band().holderUserId, band().partyId], ['guest-2', 'party-2']);
+  await assert.rejects(() => linkHostBand({ ...link, partyEndsAt: now, band: tapLink(8) }), /party has ended/);
+});
+
+test('a band that is not set up, lost, or another host\'s opens nothing at the door', async () => {
+  const door = (over: Record<string, unknown>, hostUserId = 'host-1') => {
+    hostStore(over);
+    return guestForHostBand({ hostUserId, partyId: 'party-1', band: 'BYT424-0301', now });
+  };
+  await assert.rejects(() => door({}), /not set up yet/);
+  await assert.rejects(() => door({ state: 'lost' }), /marked lost/);
+  await assert.rejects(() => door({ state: 'active' }, 'host-2'), /not one of your bands/);
 });

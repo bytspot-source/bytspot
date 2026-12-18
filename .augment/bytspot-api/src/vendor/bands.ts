@@ -189,10 +189,11 @@ export interface AssignedBands {
  */
 export async function assignBands(sellerId: string, adminUserId: string, from: unknown, to: unknown): Promise<AssignedBands> {
   const serials = bandRange(from, to);
-  const existing = await db.vendorBand.findMany({
-    where: { serial: { in: serials } },
-    select: { serial: true, sellerId: true },
-  });
+  const [existing, hosted] = await Promise.all([
+    db.vendorBand.findMany({ where: { serial: { in: serials } }, select: { serial: true, sellerId: true } }),
+    db.hostBand.findMany({ where: { serial: { in: serials } }, select: { serial: true } }),
+  ]);
+  if (hosted.length) throw new BandRangeRefused(heldByHost(hosted.map((row) => row.serial)));
   const elsewhere = existing.filter((row) => row.sellerId !== sellerId).map((row) => row.serial).sort();
   if (elsewhere.length) {
     const shown = elsewhere.slice(0, 5).join(', ');
@@ -205,6 +206,13 @@ export async function assignBands(sellerId: string, adminUserId: string, from: u
     skipDuplicates: true,
   });
   return { added: count, alreadyHere: serials.length - count };
+}
+
+/** The refusal for serials a host holds, which a business can never be given. */
+function heldByHost(serials: string[]): string {
+  const sorted = [...serials].sort();
+  const shown = sorted.slice(0, 5).join(', ');
+  return `${sorted.length === 1 ? 'This band belongs' : `${sorted.length} of these bands belong`} to a host: ${shown}${sorted.length > 5 ? '…' : '.'}`;
 }
 
 /** Takes back bands in a range that the business never activated. Active and lost bands stay. */
@@ -330,7 +338,7 @@ function isVendorCodeTaken(err: unknown): boolean {
 }
 
 const CODE_TAKEN = 'Another band already uses that code';
-const NOT_A_SERIAL = 'That is not a Bytspot band or tag number, like BYT424-0301';
+export const NOT_A_SERIAL = 'That is not a Bytspot band or tag number, like BYT424-0301';
 
 /**
  * Activates a band this business holds. Activating one that is already active
@@ -445,30 +453,71 @@ async function bandAtTheDoor(sellerId: string, raw: string, now: Date, hold = fa
   if (band.state === 'lost') throw new BandRefused([`${serial} was marked lost. Scan the guest's pass instead`]);
   if (band.state !== 'active') throw new BandRefused([`${serial} is not activated yet. Activate this ${noun} under Bands`]);
 
-  const { tap, coded, checkable } = checkTap(serial, raw);
-  if (!tap) {
-    if (!band.securedAt) return band;
-    if (!checkable) throw new BandRefused([`Secured items cannot be checked right now. Scan the guest's pass instead`]);
-    if (!coded && hold && band.lastTapAt && now.getTime() - band.lastTapAt.getTime() <= TAP_HOLD_MINUTES * 60_000) return band;
-    if (!coded) throw new BandRefused([`${serial} is secured, so its printed number is not enough. Tap the ${noun} on the phone, or scan the guest's pass`]);
-    throw new BandRefused([`This tap did not check out, so it may be a copy of ${serial}. Scan the guest's pass instead`]);
-  }
-  if (band.sunUid && band.sunUid !== tap.uid) {
-    throw new BandRefused([`This tap did not check out, so it may be a copy of ${serial}. Scan the guest's pass instead`]);
-  }
-  const replay = new BandRefused([`That tap of ${serial} was already used. Tap the ${noun} again`]);
-  if (band.sunCounter != null && tap.counter <= band.sunCounter) throw replay;
-  const { count } = await db.vendorBand.updateMany({
+  return acceptTap(band, raw, noun, now, hold, async (expected, data) => (await db.vendorBand.updateMany({
     where: {
       id: band.id,
       state: 'active',
-      sunUid: band.sunUid ?? null,
-      sunCounter: band.sunCounter == null ? null : { lt: tap.counter },
+      sunUid: expected.sunUid ?? null,
+      sunCounter: expected.sunCounter == null ? null : { lt: data.sunCounter },
     },
-    data: { sunUid: tap.uid, sunCounter: tap.counter, lastTapAt: now, ...(band.securedAt ? {} : { securedAt: now }) },
-  });
+    data,
+  })).count);
+}
+
+/** What a tap is checked against: the chip an item is bound to and its last counter. */
+export interface ChipRecord {
+  serial: string;
+  securedAt: Date | null;
+  sunUid: string | null;
+  sunCounter: number | null;
+  lastTapAt: Date | null;
+}
+
+export interface TapUpdate {
+  sunUid: string;
+  sunCounter: number;
+  lastTapAt: Date;
+  securedAt?: Date;
+}
+
+/**
+ * Accepts a tap on an active item, or refuses it the way a door shows.
+ *
+ * A tap with a valid fresh code moves the item's counter on, and secures the
+ * item the first time. A secured item then needs a new code on every tap; with
+ * `hold`, a tap in the last TAP_HOLD_MINUTES also counts, so staff can act on
+ * what they just read. An item that is not secured reads as before. `advance`
+ * stores the update only while the item still has the `expected` chip and
+ * counter, and returns how many items it changed.
+ */
+export async function acceptTap<T extends ChipRecord>(
+  item: T,
+  raw: string,
+  noun: string,
+  now: Date,
+  hold: boolean,
+  advance: (expected: Pick<ChipRecord, 'sunUid' | 'sunCounter'>, data: TapUpdate) => Promise<number>,
+): Promise<T> {
+  const { serial } = item;
+  const { tap, coded, checkable } = checkTap(serial, raw);
+  if (!tap) {
+    if (!item.securedAt) return item;
+    if (!checkable) throw new BandRefused([`Secured items cannot be checked right now. Scan the guest's pass instead`]);
+    if (!coded && hold && item.lastTapAt && now.getTime() - item.lastTapAt.getTime() <= TAP_HOLD_MINUTES * 60_000) return item;
+    if (!coded) throw new BandRefused([`${serial} is secured, so its printed number is not enough. Tap the ${noun} on the phone, or scan the guest's pass`]);
+    throw new BandRefused([`This tap did not check out, so it may be a copy of ${serial}. Scan the guest's pass instead`]);
+  }
+  if (item.sunUid && item.sunUid !== tap.uid) {
+    throw new BandRefused([`This tap did not check out, so it may be a copy of ${serial}. Scan the guest's pass instead`]);
+  }
+  const replay = new BandRefused([`That tap of ${serial} was already used. Tap the ${noun} again`]);
+  if (item.sunCounter != null && tap.counter <= item.sunCounter) throw replay;
+  const count = await advance(
+    { sunUid: item.sunUid, sunCounter: item.sunCounter },
+    { sunUid: tap.uid, sunCounter: tap.counter, lastTapAt: now, ...(item.securedAt ? {} : { securedAt: now }) },
+  );
   if (count === 0) throw replay;
-  return { ...band, sunUid: tap.uid, sunCounter: tap.counter, lastTapAt: now, securedAt: band.securedAt ?? now };
+  return { ...item, sunUid: tap.uid, sunCounter: tap.counter, lastTapAt: now, securedAt: item.securedAt ?? now };
 }
 
 export interface MemberVisits {
@@ -608,7 +657,8 @@ type ApduKind = 'selectApp' | 'selectFile' | 'read' | 'write' | 'auth1' | 'auth2
 type Key0 = 'factory' | 'bytspot';
 
 interface SecureState {
-  sellerId: string;
+  /** Who holds the item: a business, or a host as `host:<userId>`. */
+  owner: string;
   bandId: string;
   uid: string;
   exp: number;
@@ -673,14 +723,42 @@ const OTHER_KEYS = 'This chip was set up with other keys, so Bytspot cannot secu
  * returns the next APDUs, until the item comes back secured.
  */
 export async function secureBand(sellerId: string, input: SecureBandInput, now: Date = new Date()): Promise<SecureStep | { band: BandDto }> {
+  const step = await secureChip({
+    key: sellerId,
+    find: (serial) => db.vendorBand.findFirst({ where: { serial, sellerId }, select: { id: true, state: true, securedAt: true } }),
+    notFound: (serial) => `${serial} is not one of your bands or tags`,
+    markSecured: async (id, tap, at) => {
+      await db.vendorBand.updateMany({
+        where: { id, sellerId, state: { not: 'lost' }, securedAt: null },
+        data: { sunUid: tap.uid, sunCounter: tap.counter, securedAt: at },
+      });
+      return Boolean((await db.vendorBand.findUniqueOrThrow({ where: { id }, select: { securedAt: true } })).securedAt);
+    },
+  }, input, now);
+  if ('apdus' in step) return step;
+  return { band: toBandDto(await db.vendorBand.findUniqueOrThrow({ where: { id: step.securedId }, include: BAND_INCLUDE }), now) };
+}
+
+/** Who holds an item being secured, and where its chip binding is kept. */
+export interface ChipOwner {
+  /** Binds a securing run to this holder, so its state cannot be replayed for another. */
+  key: string;
+  find(serial: string): Promise<{ id: string; state: string; securedAt: Date | null } | null>;
+  notFound(serial: string): string;
+  /** Binds the chip if the item is still unsecured and not lost, and says whether it is secured now. */
+  markSecured(id: string, tap: SunTap, now: Date): Promise<boolean>;
+}
+
+/** One round of securing, for a business's item or a host's. */
+export async function secureChip(owner: ChipOwner, input: SecureBandInput, now: Date = new Date()): Promise<SecureStep | { securedId: string }> {
   if (!config.bandSunMasterKey) throw new BandRefused(['Securing is not set up yet. Ask Bytspot to turn it on']);
   const master = Buffer.from(config.bandSunMasterKey, 'hex');
   const serial = parseBandSerial(input.band);
   if (!serial) throw new BandRefused([NOT_A_SERIAL]);
-  const band = await db.vendorBand.findFirst({ where: { serial, sellerId }, include: BAND_INCLUDE });
-  if (!band) throw new BandRefused([`${serial} is not one of your bands or tags`], 404);
+  const band = await owner.find(serial);
+  if (!band) throw new BandRefused([owner.notFound(serial)], 404);
   if (band.state === 'lost') throw new BandRefused([`${serial} was marked lost and cannot be used again`]);
-  if (band.securedAt) return { band: toBandDto(band, now) };
+  if (band.securedAt) return { securedId: band.id };
   const uid = input.uid.toUpperCase();
   if (uid.length !== 14) throw new BandRefused(['This chip hides its number, so it cannot be secured. Ask Bytspot for another']);
   const keys = itemKeys(master, serial);
@@ -689,7 +767,7 @@ export async function secureBand(sellerId: string, input: SecureBandInput, now: 
   type Carry = Pick<SecureState, 'round' | 'key0' | 'tried' | 'changed' | 'pending'>;
   const next = (carry: Carry, sent: ApduKind[], apdus: Buffer[], extra: Partial<SecureState> = {}): SecureStep => ({
     apdus: apdus.map((apdu) => apdu.toString('hex').toUpperCase()),
-    state: seal(master, { ...carry, ...extra, sent, sellerId, bandId: band.id, uid, exp: now.getTime() + SECURE_STATE_MINUTES * 60_000 }),
+    state: seal(master, { ...carry, ...extra, sent, owner: owner.key, bandId: band.id, uid, exp: now.getTime() + SECURE_STATE_MINUTES * 60_000 }),
   });
   const authWith = (carry: Carry, which: Key0) =>
     next({ ...carry, key0: which, tried: carry.tried.includes(which) ? carry.tried : [...carry.tried, which] }, ['selectApp', 'auth1'], [
@@ -701,7 +779,7 @@ export async function secureBand(sellerId: string, input: SecureBandInput, now: 
     return next({ round: 1, key0: 'factory', tried: [], changed: [] }, ['selectApp', 'selectFile', 'read'], [SELECT_APP, SELECT_NDEF_FILE, READ_NDEF]);
   }
   const state = unseal(master, input.state);
-  if (!state || state.sellerId !== sellerId || state.bandId !== band.id || state.uid !== uid) {
+  if (!state || state.owner !== owner.key || state.bandId !== band.id || state.uid !== uid) {
     throw new BandRefused(['Start again, and tap the same item'], 409);
   }
   if (state.exp < now.getTime()) throw new BandRefused(['That took too long. Start again'], 409);
@@ -714,13 +792,8 @@ export async function secureBand(sellerId: string, input: SecureBandInput, now: 
   const carry: Carry = { round: state.round + 1, key0: state.key0, tried: state.tried, changed: state.changed, pending: state.pending };
 
   const secure = async (tap: SunTap) => {
-    const { count } = await db.vendorBand.updateMany({
-      where: { id: band.id, sellerId, state: { not: 'lost' }, securedAt: null },
-      data: { sunUid: tap.uid, sunCounter: tap.counter, securedAt: now },
-    });
-    const row = await db.vendorBand.findUniqueOrThrow({ where: { id: band.id }, include: BAND_INCLUDE });
-    if (count === 0 && !row.securedAt) throw new BandRefused(['That did not go through. Try again']);
-    return { band: toBandDto(row, now) };
+    if (!(await owner.markSecured(band.id, tap, now))) throw new BandRefused(['That did not go through. Try again']);
+    return { securedId: band.id };
   };
 
   // Steps 1 and 4: the link read from the chip.

@@ -82,6 +82,8 @@ model User {
   offerCheckouts        OfferCheckout[]
   ticketOrders          VendorTicketOrder[]
   heldBands             VendorBand[]
+  hostBands             HostBand[]   @relation("hostBands")
+  heldHostBands         HostBand[]   @relation("hostBandHolders")
   bandVisits            VendorBandVisit[]
   mobilityQuotes        MobilityQuote[]
   mobilityTrips         MobilityTrip[]
@@ -414,6 +416,7 @@ model Party {
   performers      PartyPerformer[]
   sellerInvites   PartySellerInvite[]
   requestNotes    PartyRequestNote[]
+  hostBands       HostBand[]
 
   @@unique([hostUserId, idempotencyKey])
   @@index([hostUserId, status])
@@ -1925,6 +1928,44 @@ model VendorBand {
   @@index([sellerId, state])
   @@index([sellerId, holderUserId])
   @@map("vendor_bands")
+}
+
+/// A Bytspot band or event fob that an admin assigned to a host, for their
+/// parties. Kept apart from business bands: a serial is held by a business or
+/// a host, never both. At the door it is linked to one guest of one party, and
+/// the link ends when that party does, so the host can use it again.
+model HostBand {
+  id               String    @id @default(cuid())
+  serial           String    @unique
+  hostUserId       String    @map("host_user_id")
+  /// `band` or `event_fob`, chosen on activation.
+  form             String    @default("band")
+  /// `assigned` until activated, then `active`; `lost` is final.
+  state            String    @default("assigned")
+  assignedByUserId String    @map("assigned_by_user_id")
+  activatedAt      DateTime? @map("activated_at")
+  lostAt           DateTime? @map("lost_at")
+  /// The guest it is linked to, for which party, and until that party ends.
+  holderUserId     String?   @map("holder_user_id")
+  partyId          String?   @map("party_id")
+  linkedAt         DateTime? @map("linked_at")
+  linkedUntil      DateTime? @map("linked_until")
+  /// The chip's UID, bound on its first tap with a valid fresh code.
+  sunUid           String?   @map("sun_uid")
+  /// The chip's tap counter on the last accepted tap. A lower or equal one is a replay.
+  sunCounter       Int?      @map("sun_counter")
+  securedAt        DateTime? @map("secured_at")
+  lastTapAt        DateTime? @map("last_tap_at")
+  createdAt        DateTime  @default(now()) @map("created_at")
+  updatedAt        DateTime  @updatedAt @map("updated_at")
+
+  host   User   @relation("hostBands", fields: [hostUserId], references: [id], onDelete: Cascade)
+  holder User?  @relation("hostBandHolders", fields: [holderUserId], references: [id], onDelete: SetNull)
+  party  Party? @relation(fields: [partyId], references: [id], onDelete: SetNull)
+
+  @@index([hostUserId, state])
+  @@index([partyId, holderUserId])
+  @@map("host_bands")
 }
 
 /// A visit by a key fob member, logged at the door.

@@ -27,6 +27,7 @@ function partyDistanceMiles(fromLat: number, fromLng: number, lat: number | null
   if (lat === null || lng === null) return null;
   return distanceMeters({ lat: fromLat, lng: fromLng }, { lat, lng }) / METERS_PER_MILE;
 }
+import { hostBandsRouter } from './hostBandsRouter';
 import { hostDestinationsRouter, partyArrivalRouter, partyControlRouter, partyDraftsRouter, partyInvite, partyMediaRouter, partyMediaUrl, partyPassRouter, partyPublish, partyRecapRouter, partyRsvpRouter, partySessionsRouter, partyTicketsRouter } from './partyRouter';
 import { cached } from '../lib/redis';
 import { blockedUserIds } from '../services/safety';
@@ -169,6 +170,8 @@ export const eventsRouter = router({
   pass: partyPassRouter,
   arrival: partyArrivalRouter,
   control: partyControlRouter,
+  /** A host's own bands and event fobs, for their parties. */
+  bands: hostBandsRouter,
   rsvp: partyRsvpRouter,
   tickets: partyTicketsRouter,
   /**

@@ -646,3 +646,42 @@ test('REA P1: with age gates on, approve and check-in re-check age and licence',
     Object.assign(config, { ageGateEnforced: previous });
   }
 });
+
+test('a host links a band from a guest\u2019s pass, then a tap checks them in once and finds them again', async () => {
+  const hostBand = db.hostBand as any;
+  let band: any = {
+    id: 'hb-1', serial: 'BYT424-0301', hostUserId: 'host-user', form: 'band', state: 'active', activatedAt: new Date(), lostAt: null,
+    holderUserId: null, partyId: null, linkedAt: null, linkedUntil: null, sunUid: null, sunCounter: null, securedAt: null, lastTapAt: null,
+    holder: null, party: null,
+  };
+  hostBand.findFirst = async ({ where }: any) => (where.hostUserId === band.hostUserId && where.serial === band.serial ? { ...band } : null);
+  hostBand.findUniqueOrThrow = async () => ({ ...band, holder: band.holderUserId ? { name: 'Ada Lovelace' } : null, party: band.partyId ? { title: 'First Listen' } : null });
+  hostBand.updateMany = async ({ data }: any) => { band = { ...band, ...data }; return { count: 1 }; };
+  party.findFirst = async ({ where }: any) => (where.hostUserId === 'host-user' && where.id === 'party-1' ? publishedParty : null);
+  let guest: any = { id: 'guest-1', partyId: 'party-1', userId: 'guest-user', status: 'rsvp', accessGranted: true, checkedInAt: null, user: { name: 'Ada Lovelace' } };
+  partyGuest.findUnique = async () => ({ ...guest });
+  partyGuest.updateMany = async ({ data }: any) => { guest = { ...guest, ...data }; return { count: 1 }; };
+
+  const tap = { partyId: 'party-1', band: 'https://bytspot.app/BYT424-0301' };
+  await assert.rejects(() => caller().events.bands.checkIn(tap), (err: any) => err.code === 'CONFLICT' && /not linked to a guest of this party/.test(err.message));
+
+  const linked = await caller().events.bands.link({ ...tap, attendeeCredential: credential });
+  assert.equal(linked.guestName, 'Ada Lovelace');
+  assert.deepEqual([linked.band.holder, linked.band.partyTitle], ['Ada', 'First Listen']);
+  assert.equal(band.linkedUntil.getTime(), partyEndsAt.getTime(), 'the link ends with the party');
+
+  const first = await caller().events.bands.checkIn(tap);
+  assert.deepEqual([first.status, first.guestName], ['checked-in', 'Ada Lovelace']);
+  assert.equal(guest.status, 'checked-in', 'the same single check-in as the pass');
+  const again = await caller().events.bands.checkIn(tap);
+  assert.equal(again.status, 'already-in', 'a guest coming back is found, not refused');
+  assert.ok(again.checkedInAt);
+  await assert.rejects(() => caller().events.control.checkIn({ partyId: 'party-1', attendeeCredential: credential }), { code: 'CONFLICT' });
+
+  // Only the host, only their party, only an admitted guest.
+  await assert.rejects(() => caller(guestContext).events.bands.checkIn(tap), { code: 'NOT_FOUND' });
+  await assert.rejects(() => caller().events.bands.checkIn({ ...tap, partyId: 'party-2' }), { code: 'NOT_FOUND' });
+  guest = { ...guest, accessGranted: false };
+  await assert.rejects(() => caller().events.bands.checkIn(tap), { code: 'NOT_FOUND' });
+  await assert.rejects(() => caller().events.bands.link({ ...tap, attendeeCredential: credential }), { code: 'NOT_FOUND' });
+});

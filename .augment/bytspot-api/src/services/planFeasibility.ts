@@ -48,6 +48,8 @@ export interface PlanConstraints {
   endsAt: Date | null;
   partySize: number | null;
   budgetCents: number | null;
+  sharedEstimateCents?: number | null;
+  eachEstimateCents?: number | null;
 }
 
 /**
@@ -241,19 +243,22 @@ function checkBudget(legs: readonly PlanLeg[], plan: PlanConstraints): CheckResu
   }
 
   const priced = legs.filter((leg) => leg.priceCents !== null);
-  if (priced.length === 0) {
+  const estimated = plan.sharedEstimateCents != null || plan.eachEstimateCents != null;
+  if (priced.length === 0 && !estimated) {
     return unknown('budget', 'None of your stops have a price yet.');
   }
 
-  const total = priced.reduce((sum, leg) => sum + leg.priceCents! * plan.partySize!, 0);
+  const each = priced.reduce((sum, leg) => sum + leg.priceCents!, plan.eachEstimateCents ?? 0);
+  const total = each * plan.partySize + (plan.sharedEstimateCents ?? 0);
   const money = (cents: number) => `$${(cents / 100).toFixed(2)}`;
 
   if (total > plan.budgetCents) {
     return breaks('budget',
-      `${money(total)} for ${people(plan.partySize)} is over your ${money(plan.budgetCents)} budget.`,
+      `${estimated ? 'Estimated ' : ''}${money(total)} for ${people(plan.partySize)} is over your ${money(plan.budgetCents)} budget.`,
       priced.map((leg) => leg.itemId));
   }
 
+  if (estimated) return unknown('budget', `Estimated ${money(total)} of ${money(plan.budgetCents)}. Check costs without an offer.`);
   const unpriced = legs.length - priced.length;
   if (unpriced > 0) {
     // The known total fitting is not the Plan fitting. An unpriced leg can take
@@ -297,9 +302,10 @@ export function planFeasibility(legs: readonly PlanLeg[], plan: PlanConstraints)
     // An empty Plan is not a working Plan. There is simply nothing to judge,
     // and saying it fits would be an endorsement of nothing.
     const empty = (check: CheckName) => unknown(check, 'Add a stop to check your Plan.');
+    const budget = plan.sharedEstimateCents != null || plan.eachEstimateCents != null ? checkBudget(legs, plan) : empty('budget');
     return {
-      verdict: 'unknown',
-      checks: [empty('window'), empty('overlap'), empty('travel'), empty('budget'), empty('capacity')],
+      verdict: budget.verdict === 'breaks' ? 'breaks' : 'unknown',
+      checks: [empty('window'), empty('overlap'), empty('travel'), budget, empty('capacity')],
     };
   }
 

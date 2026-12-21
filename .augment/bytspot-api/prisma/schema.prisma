@@ -1206,6 +1206,8 @@ model Plan {
   /// The ceiling the group named. Null is not zero: a Plan without a budget
   /// publishes demand the budget match rule simply does not apply to.
   budgetCents          Int?      @map("budget_cents")
+  sharedEstimateCents  Int?      @map("shared_estimate_cents")
+  eachEstimateCents    Int?      @map("each_estimate_cents")
   /// How far the group will travel from the anchor. Null falls back to the
   /// contract default at publish time rather than being stored as a guess.
   radiusMiles          Float?    @map("radius_miles")

@@ -280,7 +280,7 @@ const planInclude = {
       // Where each item is, for "Get there". Only a point and a label.
       coffeeSpot: { select: destinationSpotSelect },
       venue: { select: planVenueSelect },
-      offer: { select: { location: { select: { label: true, address: true, lat: true, lng: true } } } },
+      offer: { select: { priceCents: true, location: { select: { label: true, address: true, lat: true, lng: true } } } },
       party: {
         select: {
           venueName: true,
@@ -478,6 +478,8 @@ function serializePlan(plan: LoadedPlan, now: Date, viewerUserId: string,
     longitude: plan.creatorUserId === viewerUserId ? plan.longitude : coarseCoordinate(plan.longitude),
     partySize: plan.partySize,
     budgetCents: plan.budgetCents,
+    sharedEstimateCents: plan.sharedEstimateCents,
+    eachEstimateCents: plan.eachEstimateCents,
     needs: plan.needs,
     lifecycle: plan.lifecycle,
     state: planDisplayState(plan, plan.items, now, bookedPartyIds),
@@ -509,6 +511,7 @@ function serializePlan(plan: LoadedPlan, now: Date, viewerUserId: string,
       placeId: stopPlaceId(item),
       /** The accepted Bytspot offer behind a booked item, so the guest can cancel it. */
       offerId: item.offerId ?? null,
+      offerPriceCents: item.status === 'cancelled' ? null : item.offer?.priceCents ?? null,
       // The guest's own word that they booked it there. Deliberately apart from
       // `booked`, which only ever reflects supply Bytspot settled.
       guestBooking: item.guestBookedAt ? { reportedAt: item.guestBookedAt, bookedFor: item.guestBookedFor } : null,
@@ -574,6 +577,13 @@ async function loadPlanForCreator(planId: string, userId: string, tx: TxClient =
 function isPlanOver(plan: { startsAt: Date | null; endsAt: Date | null }, now: Date): boolean {
   const end = planEffectiveEnd(plan);
   return Boolean(end && now >= end);
+}
+
+function assertPlanRange(startsAt?: Date | null, endsAt?: Date | null) {
+  if (endsAt && !startsAt) throw new TRPCError({ code: 'BAD_REQUEST', message: 'Choose a start before setting an end.' });
+  if (startsAt && endsAt && endsAt <= startsAt) {
+    throw new TRPCError({ code: 'BAD_REQUEST', message: 'A Plan cannot end before it starts.' });
+  }
 }
 
 function assertStartNotPast(startsAt: Date | null | undefined, now: Date) {
@@ -679,7 +689,14 @@ async function resolveSupply(
 // The Bookable snapshot as Prisma create data — one mapping, so attach and
 // createSolo cannot drift.
 
+const planAmount = z.number().int().min(0).max(10_000_000);
+const planAmounts = {
+  budgetCents: planAmount.optional(),
+  sharedEstimateCents: planAmount.optional(),
+  eachEstimateCents: planAmount.optional(),
+};
 const createPlanInput = z.object({
+  ...planAmounts,
   idempotencyKey: z.string().uuid(),
   title: filteredText(z.string().trim().min(1).max(80)),
   intent: filteredText(z.string().trim().min(1).max(280)),
@@ -784,6 +801,10 @@ function normalizedPlanPayload(input: z.infer<typeof createPlanInput>) {
     areaLabel: input.areaLabel ?? null, latitude: input.latitude ?? null,
     longitude: input.longitude ?? null, partySize: input.partySize ?? null,
     needs: [...new Set(input.needs)].sort(),
+    // Keep retries of older requests byte-for-byte identical, including omitted amounts.
+    ...(input.budgetCents !== undefined && { budgetCents: input.budgetCents }),
+    ...(input.sharedEstimateCents !== undefined && { sharedEstimateCents: input.sharedEstimateCents }),
+    ...(input.eachEstimateCents !== undefined && { eachEstimateCents: input.eachEstimateCents }),
   };
 }
 
@@ -1013,9 +1034,7 @@ export const planRouter = router({
     .use(rateLimitMiddleware({ windowMs: 60_000, max: 12, label: 'plan-create' }))
     .input(createPlanInput.extend({ bookableSelections: bookableSelectionsInput, handoffs: draftHandoffsInput }).strict())
     .mutation(async ({ ctx, input }) => {
-      if (input.startsAt && input.endsAt && input.endsAt <= input.startsAt) {
-        throw new TRPCError({ code: 'BAD_REQUEST', message: 'A Plan cannot end before it starts.' });
-      }
+      assertPlanRange(input.startsAt, input.endsAt);
       assertLocation(input.latitude, input.longitude);
       const { bookableSelections, handoffs: requestedHandoffs, ...planFields } = input;
       const handoffs = requestedHandoffs.filter((line, index) =>
@@ -1105,9 +1124,7 @@ export const planRouter = router({
     .use(rateLimitMiddleware({ windowMs: 60_000, max: 12, label: 'plan-create' }))
     .input(createPlanInput)
     .mutation(async ({ ctx, input }) => {
-      if (input.startsAt && input.endsAt && input.endsAt <= input.startsAt) {
-        throw new TRPCError({ code: 'BAD_REQUEST', message: 'A Plan cannot end before it starts.' });
-      }
+      assertPlanRange(input.startsAt, input.endsAt);
       const key = { creatorUserId_idempotencyKey: { creatorUserId: ctx.user.userId, idempotencyKey: input.idempotencyKey } };
       assertLocation(input.latitude, input.longitude);
       const existing = await db.plan.findUnique({ where: key });
@@ -1129,6 +1146,9 @@ export const planRouter = router({
             latitude: input.latitude ?? null,
             longitude: input.longitude ?? null,
             partySize: input.partySize ?? null,
+            budgetCents: input.budgetCents,
+            sharedEstimateCents: input.sharedEstimateCents,
+            eachEstimateCents: input.eachEstimateCents,
             headcount: derivePlanHeadcount({
               partySize: input.partySize ?? null,
               hostUserId: ctx.user.userId,
@@ -1193,6 +1213,7 @@ export const planRouter = router({
       return planFeasibility(legsForPlan(sources), {
         startsAt: plan.startsAt, endsAt: plan.endsAt,
         partySize: plan.partySize, budgetCents: plan.budgetCents,
+        sharedEstimateCents: plan.sharedEstimateCents, eachEstimateCents: plan.eachEstimateCents,
       });
     }),
 
@@ -1755,7 +1776,9 @@ export const planRouter = router({
       startsAt: z.coerce.date().nullable().optional(),
       endsAt: z.coerce.date().nullable().optional(),
       partySize: z.number().int().min(1).max(200).nullable().optional(),
-      budgetCents: z.number().int().min(0).max(10_000_000).nullable().optional(),
+      budgetCents: planAmount.nullable().optional(),
+      sharedEstimateCents: planAmount.nullable().optional(),
+      eachEstimateCents: planAmount.nullable().optional(),
       areaLabel: z.string().trim().min(1).max(80).nullable().optional(),
       latitude: z.number().min(-90).max(90).nullable().optional(),
       longitude: z.number().min(-180).max(180).nullable().optional(),
@@ -1770,9 +1793,7 @@ export const planRouter = router({
         assertPlanMutable(plan, now);
         const startsAt = input.startsAt === undefined ? plan.startsAt : input.startsAt;
         const endsAt = input.endsAt === undefined ? plan.endsAt : input.endsAt;
-        if (startsAt && endsAt && endsAt <= startsAt) {
-          throw new TRPCError({ code: 'BAD_REQUEST', message: 'A Plan cannot end before it starts.' });
-        }
+        if (input.startsAt !== undefined || input.endsAt !== undefined) assertPlanRange(startsAt, endsAt);
         const data: Prisma.PlanUpdateInput = {};
         if (input.startsAt !== undefined) {
           data.startsAt = input.startsAt;
@@ -1789,6 +1810,8 @@ export const planRouter = router({
           });
         }
         if (input.budgetCents !== undefined) data.budgetCents = input.budgetCents;
+        if (input.sharedEstimateCents !== undefined) data.sharedEstimateCents = input.sharedEstimateCents;
+        if (input.eachEstimateCents !== undefined) data.eachEstimateCents = input.eachEstimateCents;
         if (input.areaLabel !== undefined) data.areaLabel = input.areaLabel;
         if (input.latitude !== undefined) { data.latitude = input.latitude; data.longitude = input.longitude; }
         await tx.plan.update({ where: { id: plan.id }, data });
@@ -1945,15 +1968,15 @@ export const planRouter = router({
         partySize: z.number().int().min(1).max(200).optional(),
         startsAt: z.coerce.date().optional(),
         endsAt: z.coerce.date().optional(),
+        ...planAmounts,
       }),
     )
     .mutation(async ({ ctx, input }) => {
-      if (input.startsAt && input.endsAt && input.endsAt <= input.startsAt) {
-        throw new TRPCError({ code: 'BAD_REQUEST', message: 'A Plan cannot end before it starts.' });
-      }
+      assertPlanRange(input.startsAt, input.endsAt);
       const key = { creatorUserId_idempotencyKey: { creatorUserId: ctx.user.userId, idempotencyKey: input.idempotencyKey } };
       const existing = await db.plan.findUnique({ where: key });
       if (existing) return existingPlanResult(existing);
+      assertStartNotPast(input.startsAt, new Date());
 
       const partyId = input.supplyRef.partyId ?? null;
       const coffeeReservationId = input.supplyRef.coffeeReservationId ?? null;
@@ -1982,6 +2005,9 @@ export const planRouter = router({
               latitude: null,
               longitude: null,
               partySize: input.partySize ?? null,
+              budgetCents: input.budgetCents,
+              sharedEstimateCents: input.sharedEstimateCents,
+              eachEstimateCents: input.eachEstimateCents,
               headcount: derivePlanHeadcount({
                 partySize: input.partySize ?? null,
                 hostUserId: ctx.user.userId,

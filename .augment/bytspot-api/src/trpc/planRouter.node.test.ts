@@ -255,6 +255,34 @@ test('Create is idempotent and seats the creator as already going', async () => 
   assert.deepEqual(await caller().plans.create({ idempotencyKey, title: 'Friday Night', intent: 'Go out' }), { id: 'plan-existing' });
 });
 
+test('Plan creation saves shared and individual estimates, including a zero ceiling; dates must be ordered', async () => {
+  const startsAt = new Date(Date.now() + 86_400_000);
+  const endsAt = new Date(startsAt.getTime() + 2 * 86_400_000);
+  const amounts = { budgetCents: 0, sharedEstimateCents: 120000, eachEstimateCents: 60000 };
+  const draft = { idempotencyKey, title: 'Miami', intent: 'Birthday', startsAt, endsAt, ...amounts };
+  let saved: any;
+  plan.create = async ({ data }: any) => { saved = data; return { id: 'plan-1' }; };
+  await caller().plans.create(draft);
+  assert.deepEqual([saved.budgetCents, saved.sharedEstimateCents, saved.eachEstimateCents, saved.endsAt], [0, 120000, 60000, endsAt]);
+  await assert.rejects(caller().plans.create({ ...draft, startsAt: undefined }), { code: 'BAD_REQUEST' });
+  await assert.rejects(caller().plans.create({ ...draft, endsAt: startsAt }), { code: 'BAD_REQUEST' });
+  for (const bad of [{ budgetCents: -1 }, { sharedEstimateCents: 1.1 }, { eachEstimateCents: 10_000_001 }]) {
+    await assert.rejects(caller().plans.create({ ...draft, ...bad }), { code: 'BAD_REQUEST' });
+  }
+  const store = selectionStore();
+  const request = { ...draft, bookableSelections: [coffeeSelection] };
+  await caller().plans.createWithBookables(request);
+  await caller().plans.createWithBookables(request);
+  assert.equal(store.state.plan!.items.length, 1);
+  await assert.rejects(caller().plans.createWithBookables({ ...request, budgetCents: 1 }), { code: 'CONFLICT' });
+  const current = await caller().plans.get({ planId: 'plan-1' });
+  assert.deepEqual([current.budgetCents, current.sharedEstimateCents, current.eachEstimateCents, current.endsAt], [0, 120000, 60000, endsAt]);
+  await assert.rejects(caller().plans.update({ planId: current.id, startsAt: null }), { code: 'BAD_REQUEST' });
+  await caller().plans.update({ planId: current.id, startsAt: null, endsAt: null, eachEstimateCents: null, sharedEstimateCents: 0 });
+  const edited = await caller().plans.get({ planId: current.id });
+  assert.deepEqual([edited.endsAt, edited.eachEstimateCents, edited.sharedEstimateCents, edited.budgetCents], [null, null, 0, 0]);
+});
+
 test('A Plan that starts is given its own start as the deadline', async () => {
   const startsAt = new Date(Date.now() + 48 * 60 * 60 * 1000);
   let seeded: any = null;
@@ -776,7 +804,13 @@ test('createSolo wraps one supply in a single-need Plan of one, deriving capabil
   bookable.create = async ({ data }: any) => { bookableData = data; return data; };
   party.findFirst = async () => ({ id: 'party-1', title: 'The Basement', accessMode: 'paid-ticket', requiredMembershipTier: 'green' });
 
-  const res = await caller().plans.createSolo({ idempotencyKey, needKind: 'nightlife', supplyRef: { partyId: 'party-1' } });
+  const solo = { idempotencyKey, needKind: 'nightlife', supplyRef: { partyId: 'party-1' } };
+  const startsAt = new Date(Date.now() + 86_400_000);
+  const endsAt = new Date(startsAt.getTime() + 86_400_000);
+  await assert.rejects(caller().plans.createSolo({ ...solo, endsAt }), { code: 'BAD_REQUEST' });
+  await assert.rejects(caller().plans.createSolo({ ...solo, startsAt: new Date(0) }), { code: 'BAD_REQUEST' });
+  const res = await caller().plans.createSolo({ ...solo, startsAt, endsAt, budgetCents: 10000, sharedEstimateCents: 5000, eachEstimateCents: 0 });
+  assert.deepEqual([planData.startsAt, planData.endsAt, planData.budgetCents, planData.sharedEstimateCents, planData.eachEstimateCents], [startsAt, endsAt, 10000, 5000, 0]);
   assert.equal(res.id, 'plan-solo');
   // A single-need Plan, seated by the creator, named after the supply.
   assert.deepEqual(planData.needs, ['nightlife']);
@@ -2380,6 +2414,25 @@ function planItemFixture(overrides: Record<string, unknown> = {}) {
 
 const verdictOf = (result: any, check: string) =>
   result.checks.find((entry: any) => entry.check === check)?.verdict;
+
+test('Plan reads current offers only, including free but not cancelled; estimates are not price guarantees', async () => {
+  const item = planItemFixture({ offerId: 'won', offer: { priceCents: 0, location: null } });
+  const row = planFixture({ items: [item, { ...item, id: 'gone', status: 'cancelled' }, planItemFixture({ id: 'no-price' })] });
+  plan.findUnique = async () => row;
+  const read = () => guest().plans.get({ planId: 'plan-1' });
+  assert.deepEqual((await read()).items.map(i => i.offerPriceCents), [0, null, null]);
+  row.items[0].offer.priceCents = 1250;
+  const refreshed = await read();
+  assert.equal(refreshed.items[0].offerPriceCents, 1250);
+  const constraints = { partySize: 4, budgetCents: 360000, sharedEstimateCents: 120000, eachEstimateCents: 60000 };
+  feasibilityFixture({ plan: constraints, items: [item], offers: [{ id: 'won', startsAt: new Date(), durationMins: 60, priceCents: 1250, capacity: 4 }] });
+  const result = await caller().plans.feasibility({ planId: 'plan-1' });
+  assert.match(result.checks.find(c => c.check === 'budget')!.detail, /Estimated \$3650.00/);
+  feasibilityFixture({ plan: constraints });
+  assert.equal(verdictOf(await caller().plans.feasibility({ planId: 'plan-1' }), 'budget'), 'unknown');
+  feasibilityFixture({ plan: { ...constraints, budgetCents: 0 } });
+  assert.equal(verdictOf(await caller().plans.feasibility({ planId: 'plan-1' }), 'budget'), 'breaks');
+});
 
 test('plans.feasibility is closed to strangers, like every other Plan read', async () => {
   feasibilityFixture();

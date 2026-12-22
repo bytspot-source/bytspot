@@ -26,7 +26,7 @@ import { areaTimeZone } from '../services/areaTimeZone';
 import { ensureTableBookingLinks, tableBookingLinkFor } from '../services/tableBookingLinks';
 import { protectedProcedure, rateLimitMiddleware, router } from './trpc';
 import { resolveCardFacts, resolvePlaceContact, resolvePlaceHours, resolvePlaceLocation } from './placesRouter';
-import { partyMediaUrl } from './partyRouter';
+import { partyCovers, posterSelect, posterURL } from '../services/partyCovers';
 import { dispatchPlanChanged, dispatchPlanDecided, dispatchPlanInvited, dispatchPlanItemAdded, dispatchPlanJoined, type PlanChange } from '../services/planAlerts';
 import { filteredText } from '../lib/contentFilter';
 import { CAR_PROVIDERS, HANDOFF_NEED, RIDE_PROVIDERS, carTitle, handoffView, rideTitle } from '../services/planHandoffs';
@@ -284,6 +284,7 @@ const planInclude = {
       party: {
         select: {
           venueName: true,
+          media: posterSelect, status: true, moderationHiddenAt: true,
           locationDisclosure: true,
           arrivalVenue: { select: { name: true, address: true, lat: true, lng: true } },
         },
@@ -491,6 +492,7 @@ function serializePlan(plan: LoadedPlan, now: Date, viewerUserId: string,
       needKind: item.needKind,
       title: item.title,
       partyId: item.partyId,
+      thumbnailURL: item.party?.status === 'published' && !item.party.moderationHiddenAt ? posterURL(item.party.media) : undefined,
       coffeeReservationId: item.coffeeReservationId,
       coffeeSpotId: item.coffeeSpotId ?? undefined,
       selectionKey: item.selectionKey ?? undefined,
@@ -991,11 +993,7 @@ export const planRouter = router({
           : [];
         const grantedMap = new Map(granted.map((row) => [row.partyId, row._count._all]));
         const sessionFloors = await partySessionPriceFloors(shown.map((party) => party.id), new Date());
-        // Only the cover, as events.nearby sends it: a published party's cover is already public.
-        const covers = shown.length
-          ? await db.partyMedia.findMany({ where: { partyId: { in: shown.map((party) => party.id) }, kind: 'cover' }, select: { id: true, partyId: true } })
-          : [];
-        const coverMap = new Map(covers.map((media) => [media.partyId, partyMediaUrl(media.id)]));
+        const coverMap = await partyCovers(shown.map((party) => party.id));
         return { offerings: shown
           .map((party) => {
             // The shared gate already refuses any room that withholds its
@@ -1023,7 +1021,7 @@ export const planRouter = router({
               // Null when this Party sells no session a guest could still
               // take, which is a different fact from one that costs nothing.
               sessionsFrom: sessionFloors.get(party.id) ?? null,
-              coverURL: coverMap.get(party.id) ?? null,
+              ...(coverMap.get(party.id) ?? { coverURL: null }),
             };
           }) };
       }
@@ -1281,15 +1279,17 @@ export const planRouter = router({
         const listed = stopTableLink(item);
         const lookup = googleItems.has(item.id) ? placeId : null;
         const [facts, hours, google] = await Promise.all([
-          lookup ? cardFactsResolver(lookup) : null, lookup ? placeHoursResolver(lookup) : null,
+          lookup ? cardFactsResolver(lookup, 200) : null, lookup ? placeHoursResolver(lookup) : null,
           lookup && !listed ? placeContactResolver(lookup) : null,
         ]);
         const contact = stopContact(venue, google);
+        const cover = venue && listedCover(venue);
         const at = item.guestBookedFor ?? item.arrivesAt ?? plan.startsAt ?? null;
         return {
           itemId: item.id,
           placeId,
-          photoUrl: (venue && listedCover(venue)) ?? facts?.photoUrl ?? null,
+          photoUrl: cover ?? facts?.photoUrl ?? null,
+          photoAttribution: cover ? undefined : facts?.photoAttribution,
           rating: facts?.rating ?? null,
           price: facts?.price ?? null,
           // At the stop's own time when the Plan has one; otherwise unknown, never "now".

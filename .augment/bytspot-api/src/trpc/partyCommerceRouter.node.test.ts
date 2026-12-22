@@ -39,7 +39,8 @@ test('confirmed passes include upcoming and past closed rooms with bounded accou
     query = input;
     return [
       { id: 'z', status: 'rsvp', accessGranted: true, ticketTierName: null, checkedInAt: null, party },
-      { id: 'y', status: 'ticketed', accessGranted: true, ticketTierName: 'Door', checkedInAt: null, party: { ...party, startsAt: new Date('2099-01-01'), closedAt: null } },
+      { id: 'y', status: 'ticketed', accessGranted: true, ticketTierName: 'Door', checkedInAt: null, party: { ...party, startsAt: new Date('2099-01-01'), closedAt: null,
+        status: 'published', media: [{ id: 'square', kind: 'thumbnail' }] } },
       { id: 'x', status: 'rsvp', accessGranted: true, ticketTierName: null, checkedInAt: null, party },
     ];
   };
@@ -53,6 +54,7 @@ test('confirmed passes include upcoming and past closed rooms with bounded accou
   assert.equal(result.passes?.[0].party.isPast, true);
   assert.equal(result.passes?.[0].party.closed, true);
   assert.equal(result.passes?.[1].party.isPast, false);
+  assert.match(result.passes?.[1].party.thumbnailURL ?? '', /parties\/square$/);
   await signedIn('commerce-b').events.commerce.mine({ kind: 'passes', cursor: 'foreign-cursor' });
   assert.equal(query.where.userId, 'commerce-b');
   assert.deepEqual(query.where.id, { lt: 'foreign-cursor' });

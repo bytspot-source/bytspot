@@ -571,6 +571,17 @@ test('Party draft creation rejects mismatched template configuration', async () 
   }));
 });
 
+test('cover writes the poster and thumbnail together, never a malformed movie', async () => {
+  const image = 'data:image/jpeg;base64,/9j/';
+  const input = { partyId: 'party-1', poster: image, thumbnail: image };
+  let kinds: string[] = [];
+  partyMedia.createMany = async ({ data }: any) => { kinds = data.map((m: any) => m.kind); return { count: data.length }; };
+  await assert.rejects(caller().events.media.cover({ ...input, motion: 'QUJD' }), { code: 'BAD_REQUEST' });
+  assert.deepEqual(kinds, []);
+  assert.deepEqual(await caller().events.media.cover(input), { status: 'ready' });
+  assert.deepEqual(kinds, ['cover', 'thumbnail']);
+});
+
 test('Party media reset and upload require a host-owned draft', async () => {
   party.findFirst = async () => partyDraft;
   let resetPartyId = '';
@@ -1031,13 +1042,14 @@ test('A hidden party, a suspended host or a block reads as gone, except to guest
 });
 
 test('Invite projects published cover and album as HTTPS media URLs', async () => {
+  const extra: { id: string; kind: string }[] = [];
   party.findFirst = async () => ({
     id: 'party-1', status: 'published', templateId: 'listening-party', title: 'First Listen', tagline: '', requiredMembershipTier: 'green',
     accessMode: 'private-approval', capacity: 80, locationDisclosure: 'after-approval', venueName: 'Sample Venue',
     hostDestinations: {}, startsAt: new Date('2026-08-10T20:00:00Z'), endsAt: null, shareLinkExpiresAt: new Date(Date.now() + 60 * 60 * 1000),
     itinerary: [], ticketTiers: [], host: { name: 'John' },
     media: [
-      { id: 'cover-1', kind: 'cover', position: 0 },
+      ...extra, { id: 'cover-1', kind: 'cover', position: 0 },
       { id: 'album-0', kind: 'album', position: 0 },
       { id: 'album-1', kind: 'album', position: 1 },
     ],
@@ -1046,6 +1058,12 @@ test('Invite projects published cover and album as HTTPS media URLs', async () =
   assert.match(invite.heroImageURL ?? '', /\/media\/parties\/cover-1$/);
   assert.match(invite.thumbnailURL ?? '', /\/media\/parties\/cover-1$/);
   assert.deepEqual(invite.photoURLs.map((url: string) => url.split('/').pop()), ['album-0', 'album-1']);
+  extra.push({ id: 'clip', kind: 'motion' }, { id: 'square', kind: 'thumbnail' });
+  const motion = await createCaller(anonymousContext).events.invite({ partyId: 'party-1' });
+  assert.equal(motion.heroImageURL, invite.heroImageURL);
+  assert.deepEqual(motion.photoURLs, invite.photoURLs);
+  assert.match(motion.thumbnailURL ?? '', /parties\/square$/);
+  assert.match(motion.motionURL ?? '', /parties\/clip$/);
   for (const url of [invite.heroImageURL, invite.thumbnailURL, ...invite.photoURLs]) {
     assert.match(url ?? '', /^https:\/\//);
   }

@@ -1,3 +1,4 @@
+import { posterSelect, posterURL } from '../services/partyCovers';
 import { z } from 'zod';
 import { db } from '../lib/db';
 import { TRPCError } from '@trpc/server';
@@ -10,6 +11,7 @@ import { cancelPartyPurchase, GuestRefundRefused } from '../services/guestRefund
 // write is a guest cancelling their own paid purchase for a refund.
 const partySelect = {
   id: true, title: true, startsAt: true, endsAt: true, closedAt: true,
+  media: posterSelect, moderationHiddenAt: true, status: true,
 } as const;
 const sessionSelect = {
   id: true, name: true, startsAt: true, endsAt: true,
@@ -17,10 +19,12 @@ const sessionSelect = {
 } as const;
 
 type PartySummary = {
+  media: { id: string; kind: string }[]; status: string; moderationHiddenAt: Date | null;
   id: string; title: string; startsAt: Date; endsAt: Date | null; closedAt: Date | null;
 };
 function partyView(party: PartySummary, now: Date) {
   return {
+    thumbnailURL: party.status === 'published' && !party.moderationHiddenAt ? posterURL(party.media) : undefined,
     id: party.id, title: party.title, startsAt: party.startsAt.toISOString(),
     endsAt: party.endsAt?.toISOString() ?? null,
     isPast: (party.endsAt?.getTime() ?? party.startsAt.getTime() + 6 * 60 * 60 * 1000) <= now.getTime(),

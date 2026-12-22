@@ -15,6 +15,8 @@ import { alcoholLicenceProblem, assertHostAge, assertLiveBottleLicences, assertM
 import { hostTypeDefinition } from '../services/hostTaxonomy';
 export { hostTypeIds, hostCategoryIds } from '../services/hostTaxonomy';
 import { db } from '../lib/db';
+import { parseMotionCover, partyMediaUrl, posterURL } from '../services/partyCovers';
+export { partyMediaUrl } from '../services/partyCovers';
 import { parseImageDataUri } from '../lib/imageDataUri';
 import { serializableTransaction } from '../lib/transactions';
 import { includedBottlesProblem, liveClaimWhere, liveGateClaimWhere, liveRemaining, sessionState, sessionStripeDescription, validateSessions } from '../services/partySessions';
@@ -250,10 +252,6 @@ function partyShareUrl(id: string): string {
   return `${config.partyShareBaseUrl}/party/${encodeURIComponent(id)}`;
 }
 
-export function partyMediaUrl(id: string): string {
-  return `${config.publicApiUrl}/media/parties/${encodeURIComponent(id)}`;
-}
-
 function newPassCode(): string {
   return `BYT-${randomBytes(5).toString('hex').toUpperCase()}`;
 }
@@ -445,6 +443,25 @@ export const partyDraftsRouter = router({
 });
 
 export const partyMediaRouter = router({
+  cover: protectedProcedure
+    .use(rateLimitMiddleware({ windowMs: 60_000, max: 4, label: 'party-cover' }))
+    .input(z.object({ partyId: z.string().min(1).max(128), poster: z.string().max(801_000),
+      thumbnail: z.string().max(161_000), motion: z.string().min(1).max(10_000_000).optional() }))
+    .mutation(async ({ ctx, input }) => {
+      const { partyId } = input;
+      const images = [
+        { kind: 'cover', ...parseImageDataUri(input.poster) },
+        { kind: 'thumbnail', ...parseImageDataUri(input.thumbnail) },
+      ];
+      if (input.motion) images.push({ kind: 'motion', mimeType: 'video/mp4', bytes: await parseMotionCover(input.motion) });
+      const written = await mutateDraftMedia(partyId, ctx.user.userId, async tx => {
+        await tx.partyMedia.deleteMany({ where: { partyId, kind: { in: ['cover', 'thumbnail', 'motion'] } } });
+        return tx.partyMedia.createMany({ data: images.map(({ kind, mimeType, bytes }) => ({
+          partyId, kind, mimeType, bytes: Uint8Array.from(bytes), byteSize: bytes.length,
+        })) });
+      });
+      return { status: written ? 'ready' as const : 'published' as const };
+    }),
   reset: protectedProcedure
     .input(z.object({ partyId: z.string().min(1) }))
     .mutation(async ({ ctx, input }) => {
@@ -996,6 +1013,7 @@ export const partyInvite = publicProcedure
     const identity = safeIdentitySnapshot(party.hostDestinations);
     const destinations = identity ? null : safeDestinations(party.hostDestinations);
     const cover = party.media.find((media) => media.kind === 'cover');
+    const motion = party.media.find((media) => media.kind === 'motion');
     const album = party.media.filter((media) => media.kind === 'album');
     // Whoever may read the bytes may know the album is there, and nobody else.
     // A stranger holding the share link was never in the room, so telling them
@@ -1090,7 +1108,8 @@ export const partyInvite = publicProcedure
       }),
       activityHighlights: activityHighlights(party.itinerary),
       heroImageURL: cover ? partyMediaUrl(cover.id) : null,
-      thumbnailURL: cover ? partyMediaUrl(cover.id) : null,
+      thumbnailURL: posterURL(party.media) ?? null,
+      motionURL: motion ? partyMediaUrl(motion.id) : undefined,
       photoURLs: album.map((media) => partyMediaUrl(media.id)),
       // Existence and a count only — never recap URLs. The bytes come from
       // events.recap.get, which re-checks the guest list. Zero while staging,

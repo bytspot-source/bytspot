@@ -1559,7 +1559,7 @@ test('Google places fill in near the Plan or for a typed name, once, and only fo
     }) as any,
     text: (async (...args: unknown[]) => {
       texts.push(args);
-      return { source: 'google-stale', places: [place('ChIJ_typed', { booking: { provider: 'opentable', label: 'OpenTable', url: 'https://www.opentable.com/r/x' } })] };
+      return { source: 'google-stale', places: [place('ChIJ_typed', { photoUrls: ['https://api.example/places/photo?name=places/abc/photos/xyz'], photoAttributions: ['Alex'], booking: { provider: 'opentable', label: 'OpenTable', url: 'https://www.opentable.com/r/x' } })] };
     }) as any,
   }));
   (db.venue as any).findMany = async ({ where }: any) => {
@@ -1567,7 +1567,7 @@ test('Google places fill in near the Plan or for a typed name, once, and only fo
     return where.googlePlaceId.in.includes('ChIJ_listed') ? [{ googlePlaceId: 'ChIJ_listed' }] : [];
   };
   const columbus = { latitude: 39.96, longitude: -83 };
-  type Stops = { scope: string; places?: { sourceId: string; bookingProviderLabel?: string }[]; placesSource?: string };
+  type Stops = { scope: string; places?: { sourceId: string; bookingProviderLabel?: string; coverURL?: string; photoAttribution?: string }[]; placesSource?: string };
   assert.deepEqual(await caller().plans.listedStops({ category: 'dining', ...columbus }), { offerings: [], scope: 'nearby', radiusMiles: 25 });
   assert.equal(nearby.length, 0, 'an app that does not ask never spends a Google call');
   const near = await caller().plans.listedStops({ category: 'dining', ...columbus, includePlaces: true }) as Stops;
@@ -1581,6 +1581,8 @@ test('Google places fill in near the Plan or for a typed name, once, and only fo
   assert.deepEqual((nearby[1] as { includedTypes: string[] }).includedTypes, ['bar', 'cafe', 'night_club', 'restaurant', 'tourist_attraction']);
   const typed = await caller().plans.listedStops({ query: 'Lucian', ...columbus, includePlaces: true }) as Stops;
   assert.deepEqual(texts[0], ['Lucian', 20, { lat: 39.96, lng: -83 }]);
+  assert.match(typed.places?.[0].coverURL ?? '', /places\/photo\?.*&w=200&exp=.*&sig=/);
+  assert.equal(typed.places?.[0].photoAttribution, 'Alex');
   assert.deepEqual([typed.scope, typed.placesSource, typed.places?.[0].bookingProviderLabel], ['search', 'google-stale', 'OpenTable']);
   await caller().plans.listedStops({ query: 'Lucian', includePlaces: true });
   assert.equal(texts[1][2], 'none', 'with no Plan location a typed city wins on its own');
@@ -1780,13 +1782,24 @@ test('bookables exposes only recognized HOST category/type pairs without changin
   assert.deepEqual(store.state.snapshots, []);
 });
 
+test('reopening a Plan uses the selected still, never a video or hidden cover', async () => {
+  const media = [{ id: 'motion', kind: 'motion' }, { id: 'full', kind: 'cover' }, { id: 'thumb', kind: 'thumbnail' }];
+  plan.findUnique = async () => planFixture({ items: [null, new Date()].map((moderationHiddenAt, i) => ({
+    id: String(i), title: 'Music', needKind: 'nightlife', status: 'available', partyId: 'party-' + i,
+    party: { status: 'published', moderationHiddenAt, media },
+  })) });
+  const result = await caller().plans.get({ planId: 'plan-1' });
+  assert.match(result.items[0].thumbnailURL ?? '', /parties\/thumb$/);
+  assert.equal(result.items[1].thumbnailURL, undefined);
+});
+
 test('a catalog party carries its cover, so its Discover card shows the same photo as its details', async () => {
   selectionStore();
   party.findMany = async () => [publicParty(), publicParty({ id: 'party-bare', title: 'No cover' })];
   let asked: any;
-  (db.partyMedia as any).findMany = async (args: any) => { asked = args; return [{ id: 'media-cover-1', partyId: 'party-1' }]; };
+  (db.partyMedia as any).findMany = async (args: any) => { asked = args; return [{ id: 'media-cover-1', partyId: 'party-1', kind: 'cover' }]; };
   const { offerings } = await caller().plans.bookables({ category: 'events' });
-  assert.equal(asked.where.kind, 'cover', 'only the cover, never album or recap photos');
+  assert.deepEqual(asked.where.kind.in, ['cover', 'thumbnail', 'motion'], 'never album or recap photos');
   const covered = offerings.find((o) => o.sourceId === 'party-1') as PartyOffering;
   const bare = offerings.find((o) => o.sourceId === 'party-bare') as PartyOffering;
   assert.match(covered.coverURL ?? '', /\/media\/parties\/media-cover-1$/);
@@ -2201,7 +2214,7 @@ test('events.nearby lists an opted-in approval door with no location, and nothin
     nearbyParty({ id: 'p-house', title: 'House Party', accessMode: 'private-approval', templateId: 'private-party', locationDisclosure: 'after-approval', showOnDiscover: true, templateConfig: house, venueName: '12 Secret Lane' }),
     nearbyParty({ id: 'p-open' }),
   ]);
-  (db.partyMedia as any).findMany = async () => [{ id: 'media-house', partyId: 'p-house' }];
+  (db.partyMedia as any).findMany = async () => [{ id: 'media-house', partyId: 'p-house', kind: 'cover' }];
   const { parties } = await nearby().events.nearby(MIDTOWN);
   const row = parties.find((p) => p.id === 'p-house')!;
   assert.ok(row, 'an opted-in approval door is listed');
@@ -2257,10 +2270,13 @@ test('events.nearby carries the cover only, and null when the host set none', as
   let asked: any;
   (db.partyMedia as any).findMany = async (args: any) => {
     asked = args;
-    return [{ id: 'media-cover-1', partyId: 'party-near' }];
+    return [{ id: 'media-cover-1', partyId: 'party-near', kind: 'cover' },
+      { id: 'thumb', partyId: 'party-near', kind: 'thumbnail' }, { id: 'clip', partyId: 'party-near', kind: 'motion' }];
   };
   const { parties } = await nearby().events.nearby(MIDTOWN);
-  assert.equal(asked.where.kind, 'cover');
+  assert.deepEqual(asked.where.kind.in, ['cover', 'thumbnail', 'motion']);
+  assert.match(parties.find(p => p.id === 'party-near')!.thumbnailURL ?? '', /parties\/thumb$/);
+  assert.match(parties.find(p => p.id === 'party-near')!.motionURL ?? '', /parties\/clip$/);
   assert.match(parties.find((p) => p.id === 'party-near')!.coverURL ?? '', /\/media\/parties\/media-cover-1$/);
   assert.equal(parties.find((p) => p.id === 'party-bare')!.coverURL, null);
 });

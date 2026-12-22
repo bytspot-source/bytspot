@@ -204,6 +204,7 @@ export interface PlaceCardFacts {
   placeId: string;
   /** A proxied, freshly signed photo URL, or null when Google has none. */
   photoUrl: string | null;
+  photoAttribution?: string;
   /** Google's price level as "$" to "$$$$", or null when unlisted or free. */
   price: string | null;
   rating: number | null;
@@ -215,14 +216,15 @@ const PRICE_SIGNS: Record<string, string> = {
   PRICE_LEVEL_EXPENSIVE: '$$$', PRICE_LEVEL_VERY_EXPENSIVE: '$$$$',
 };
 
-interface CachedCardFacts { photoName: string | null; price: string | null; rating: number | null }
+interface CachedCardFacts { photoAttribution?: string; photoName: string | null; price: string | null; rating: number | null }
 
 export function cardFactsFrom(data: Record<string, unknown>): CachedCardFacts {
   const photos = Array.isArray(data.photos) ? data.photos : [];
-  const first = photos.find((ph) => isPhotoName((ph as { name?: unknown })?.name)) as { name: string } | undefined;
+  const first = photos.find((ph) => isPhotoName((ph as { name?: unknown })?.name)) as { name: string; authorAttributions?: { displayName?: string }[] } | undefined;
+  const credit = first?.authorAttributions?.map(a => a.displayName?.trim()).filter(Boolean).join(', ');
   const rating = typeof data.rating === 'number' && data.rating >= 0 && data.rating <= 5 ? data.rating : null;
   const price = typeof data.priceLevel === 'string' ? PRICE_SIGNS[data.priceLevel] ?? null : null;
-  return { photoName: first?.name ?? null, price, rating };
+  return { photoName: first?.name ?? null, ...(credit ? { photoAttribution: credit } : {}), price, rating };
 }
 
 /**
@@ -230,13 +232,13 @@ export function cardFactsFrom(data: Record<string, unknown>): CachedCardFacts {
  * day; the photo name is kept and signed on each read, so a link never expires
  * inside the cache.
  */
-export async function resolveCardFacts(placeId: string): Promise<PlaceCardFacts> {
+export async function resolveCardFacts(placeId: string, width?: number): Promise<PlaceCardFacts> {
   const none: PlaceCardFacts = { placeId, photoUrl: null, price: null, rating: null };
   if (!config.googlePlacesApiKey || !/^[A-Za-z0-9_-]{1,255}$/.test(placeId)) return none;
   try {
-    const facts = await cached(`gp:${CACHE_VERSION}:card:${placeId}`, 24 * 60 * 60, async () =>
+    const facts = await cached(`gp:${CACHE_VERSION}:card-credit:${placeId}`, 24 * 60 * 60, async () =>
       cardFactsFrom(await gpGet<Record<string, unknown>>(`/places/${encodeURIComponent(placeId)}`, CARD_FACTS_FIELDS, 2500)));
-    return { placeId, photoUrl: facts.photoName ? photoProxyUrl(facts.photoName) : null, price: facts.price, rating: facts.rating };
+    return { placeId, photoUrl: facts.photoName ? photoProxyUrl(facts.photoName, width) : null, photoAttribution: facts.photoAttribution, price: facts.price, rating: facts.rating };
   } catch (err) {
     captureError(err, { provider: 'google-places', operation: 'resolveCardFacts' });
     return none;
@@ -717,10 +719,10 @@ export const placesRouter = router({
 
   /** Photo, price and rating for the places a browse screen is showing. Unknown stays null. */
   cardFacts: placesProxy('places-card-facts', 120)
-    .input(z.object({ placeIds: z.array(z.string().regex(/^[A-Za-z0-9_-]{1,255}$/)).min(1).max(25) }))
+    .input(z.object({ placeIds: z.array(z.string().regex(/^[A-Za-z0-9_-]{1,255}$/)).min(1).max(25), thumbnail: z.boolean().optional() }))
     .query(async ({ input }) => {
       const ids = [...new Set(input.placeIds)];
-      return { places: await Promise.all(ids.map(resolveCardFacts)) };
+      return { places: await Promise.all(ids.map(id => resolveCardFacts(id, input.thumbnail ? 200 : undefined))) };
     }),
 
   /**

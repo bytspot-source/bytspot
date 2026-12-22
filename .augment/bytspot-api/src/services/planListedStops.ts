@@ -1,5 +1,6 @@
 import { Prisma } from '@prisma/client';
 import { z } from 'zod';
+import { isPhotoName, photoProxyUrl } from '../routes/placesPhoto';
 import { db } from '../lib/db';
 import { nearbySearchCore, textSearchCore, type MappedPlace } from '../trpc/placesRouter';
 import { AVIATION_BOOKING_PROVIDERS, BOOKING_PROVIDERS, bookingUrlError, providerForUrl } from './bookingProviders';
@@ -102,9 +103,13 @@ function googleStop(place: MappedPlace) {
   const id = googleIdentity(place.placeId);
   if (id !== place.placeId || !place.name || !Number.isFinite(place.lat) || !Number.isFinite(place.lng)
     || Math.abs(place.lat) > 90 || Math.abs(place.lng) > 180 || (place.lat === 0 && place.lng === 0)) return [];
+  const photo = place.photoUrls?.[0];
+  const name = photo && URL.canParse(photo) ? new URL(photo).searchParams.get('name') : null;
   return [{ id: `googlePlace:${id}`, sourceKind: 'googlePlace' as const, sourceId: id,
     category: listedStopNeed(place.primaryType ?? place.types[0] ?? ''), title: place.name.slice(0, 120),
     subtitle: place.address || undefined, capability: 'details' as const,
+    coverURL: isPhotoName(name) ? photoProxyUrl(name, 200) : undefined,
+    photoAttribution: isPhotoName(name) ? place.photoAttributions?.[0] || undefined : undefined,
     bookingProviderLabel: place.booking?.label, latitude: place.lat, longitude: place.lng }];
 }
 
@@ -158,6 +163,7 @@ export async function listPlanStops(input: z.infer<typeof listedStopsInput>) {
     return [{ id: `listedPlace:${id}`, sourceKind: 'listedPlace' as const, sourceId: id, category: listedStopNeed(v.category),
       title: v.name, subtitle: v.onlineOnly ? undefined : v.address || undefined, capability: 'details' as const,
       bookingProviderLabel: listedBooking(v)?.label, coverURL: listedCover(v) ?? undefined,
+      googlePlaceId: googleIdentity(v.googlePlaceId) ?? undefined,
       latitude: v.onlineOnly ? undefined : v.lat, longitude: v.onlineOnly ? undefined : v.lng }];
   });
   if (!includePlaces) return { offerings, ...area };

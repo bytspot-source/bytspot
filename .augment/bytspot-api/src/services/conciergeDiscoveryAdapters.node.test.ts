@@ -1,8 +1,8 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { db } from '../lib/db';
-import { conciergeReconcilePlaces, conciergeTravelOptions, conciergeVenues } from './conciergeDiscoveryAdapters';
-import type { ConciergeSearch } from './conciergeDiscovery';
+import { conciergeCosts, conciergeReconcilePlaces, conciergeTravelOptions, conciergeVenues } from './conciergeDiscoveryAdapters';
+import { createConciergeDiscovery, type ConciergeSearch } from './conciergeDiscovery';
 import type { RecommendPlace, RecommendVenue } from './recommendations';
 
 const delegate = db.venue as unknown as { findMany: (args: unknown) => Promise<unknown[]> };
@@ -23,6 +23,51 @@ async function withFindMany(stub: typeof delegate.findMany, run: () => Promise<v
   delegate.findMany = stub;
   try { await run(); } finally { delegate.findMany = original; }
 }
+
+test('budget quotes use sellable linked inventory and eligible public tickets only', async () => {
+  const windows = db.vendorAvailabilityWindow as unknown as typeof delegate;
+  const commitments = db.vendorSlotCommitment as unknown as typeof delegate;
+  const parties = db.party as unknown as typeof delegate;
+  const blocks = db.userBlock as unknown as typeof delegate;
+  const users = db.user as unknown as { findUnique: () => Promise<unknown> };
+  const original = [windows.findMany, commitments.findMany, parties.findMany, blocks.findMany];
+  const findUser = users.findUnique;
+  const startsAt = new Date(Date.now() + 86400000);
+  const party = { id: 'party', title: 'Show', capacity: 5, admissionPaused: false, status: 'published', closedAt: null,
+    startsAt, endsAt: null, accessMode: 'paid-ticket', requiredMembershipTier: 'green', audienceCircleIds: [],
+    templateId: 'concert', locationDisclosure: 'public', shareLinkExpiresAt: null, arrivalVenueId: 'stage',
+    ticketTiers: [{ priceCents: 3100 }, { priceCents: 2500 }], lat: 40, lng: -75 };
+  const window = { id: 'menu', domain: 'dining', skuTemplateId: 'dining.table-for-4', title: 'Dinner special', maxGuests: 4,
+    priceCents: 1800, weekdays: [0, 1, 2, 3, 4, 5, 6], openMins: 600, closeMins: 1200, quantity: 5,
+    slotKind: 'rolling', slotMinutes: 60, leadTimeMins: 60, horizonDays: 7, seller: { id: 'seller' }, media: [],
+    location: { timezone: 'UTC', menuVenueId: 'kitchen', media: [] } };
+  let gate: any;
+  try {
+    blocks.findMany = async () => [{ blockerId: 'guest', blockedId: 'blocked' }];
+    users.findUnique = async () => ({ membershipTier: 'green' });
+    parties.findMany = async args => {
+      gate = args;
+      return [party, { ...party, accessMode: 'free-rsvp', templateId: 'private-party' },
+        { ...party, accessMode: 'free-rsvp', audienceCircleIds: ['circle'] }, { ...party, accessMode: 'free-rsvp', lat: 41 }];
+    };
+    windows.findMany = async () => [window, { ...window, maxGuests: 1, priceCents: 1 }, { ...window, domain: 'stay', priceCents: 2 }];
+    commitments.findMany = async () => [];
+    const discover = createConciergeDiscovery({
+      venues: async s => [{ ...row({ id: s.query === 'restaurant' ? 'kitchen' : 'stage', googlePlaceId: null,
+        category: s.query === 'restaurant' ? 'restaurant' : 'event' }), imageUrl: null, crowd: null }],
+      places: async () => ({ source: 'none', places: [] }), costs: (cards, size) => conciergeCosts(cards, size, 'guest'),
+    });
+    const response = await discover({ location: search.location, messages: [{ role: 'user', content: 'Plan dinner and a show for 4 with $300 total' }] });
+    assert.deepEqual(response.cards.map(c => c.cost?.unitCents), [1800, 2500]);
+    assert.deepEqual(response.cards.map(c => c.cost?.source), ['listing', 'ticket']);
+    assert.deepEqual(gate.where.hostUserId, { notIn: ['blocked'] });
+    assert.deepEqual(gate.where.audienceCircleIds, { isEmpty: true });
+    assert.equal(gate.where.locationDisclosure, 'public');
+  } finally {
+    [windows.findMany, commitments.findMany, parties.findMany, blocks.findMany] = original;
+    users.findUnique = findUser;
+  }
+});
 
 test('reconciliation looks up visible and hidden Google identities across the entire catalog', async () => {
   let calls = 0;

@@ -50,6 +50,19 @@ test('provider uses one restricted text search with real coordinates and text-on
   assert.deepEqual(response.places[0].photoUrls, []);
 });
 
+test('only bounded USD price ranges count, never a dollar conversion of Google price levels', async () => {
+  const startPrice = { currencyCode: 'USD', units: '10' };
+  const endPrice = { currencyCode: 'USD', units: '20', nanos: 500000000 };
+  const result = await provider({ post: async (_, fields) => {
+    assert.match(fields, /places.priceRange/);
+    assert.match(fields, /places.priceLevel/);
+    return { places: [{ startPrice, endPrice }, { startPrice }, { startPrice, endPrice: { ...endPrice, currencyCode: 'CAD' } },
+      { startPrice: endPrice, endPrice: startPrice }].map((priceRange, i) => ({ ...rawPlace, id: `place-${i}`, priceRange, priceLevel: 'PRICE_LEVEL_MODERATE' })) };
+  } })(search);
+  assert.deepEqual(result.places.map(p => p.usdHighCents), [2050, undefined, undefined, undefined]);
+  assert.equal(result.places[0].priceLevel, 'PRICE_LEVEL_MODERATE');
+});
+
 test('named search uses location bias but still rejects distant branches', async () => {
   const response = await provider({ post: async (body) => {
     const request = body as Record<string, unknown>;

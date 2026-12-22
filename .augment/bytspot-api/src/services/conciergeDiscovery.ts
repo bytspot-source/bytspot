@@ -9,6 +9,7 @@ import { BOOKING_PROVIDERS, BOOKING_PROVIDER_IDS, isAviationProvider } from './b
 import {
   avoidLabel, mergePreferences, normalizePreferences, preferenceFilterInput, preferenceFit, priceSigns, type AvoidTag,
 } from './preferenceFit';
+import { budgetSchema, spendable, groupCost, budgetQuestion, costSchema, readBudget, type ChatBudget, type StopCost } from './conciergeBudget';
 import { LAUNCH_MARKET } from '../bytt-si/suggestions/area';
 
 export const coordinateSchema = z.object({
@@ -26,6 +27,7 @@ export const conciergeDiscoverInput = z.object({
   }).strict().optional(),
   /** Saved avoid list and price ceiling, sent by the client. */
   preferences: preferenceFilterInput.optional(),
+  budgetContext: budgetSchema.optional(),
   /** The guest turned on Smarter answers: their message text may go to the AI planner. Off, nothing leaves Bytspot. */
   smarter: z.boolean().optional(),
 }).strict();
@@ -76,6 +78,7 @@ export const conciergeCardSchema = z.object({
   rail: z.enum(DISCOVERY_RAILS),
   websiteUrl: z.string().refine((url) => conciergeWebsiteURL(url) !== null).nullable().default(null),
   menuEvidence: z.array(conciergeMenuEvidenceSchema).max(3).default([]),
+  cost: costSchema.optional(),
   actions: z.array(conciergeActionSchema).max(CONCIERGE_ACTIONS.length).default([]),
 }).strict();
 export const conciergeProposalSchema = z.object({ type: z.enum(CONCIERGE_ACTIONS), cardId: z.string().min(1) }).strict();
@@ -109,6 +112,7 @@ export type ConciergeTravelOption = z.infer<typeof conciergeTravelOptionSchema>;
 export const conciergeDiscoverOutput = z.object({
   version: z.literal(1), reply: z.string(), status: z.enum(['ready', 'needs_location', 'unavailable', 'empty']),
   cards: z.array(conciergeCardSchema).max(3), refinements: z.array(z.string()).max(4),
+  budget: budgetSchema.optional(),
   proposal: conciergeProposalSchema.nullable().default(null),
   proposedPlan: conciergeProposedPlanSchema.nullable().default(null),
   /** Only when the request is for a city far from the guest. */
@@ -185,7 +189,8 @@ export const conciergeSearchSchema = z.object({
   radius: z.number().int().min(400).max(CONCIERGE_MAX_RADIUS),
 }).strict();
 export type ConciergeSearch = z.infer<typeof conciergeSearchSchema>;
-export type PlacesOutcome = { places: RecommendPlace[]; source: 'google' | 'google-stale' | 'none' | 'unavailable' };
+type PricedPlace = RecommendPlace & { usdHighCents?: number };
+export type PlacesOutcome = { places: PricedPlace[]; source: 'google' | 'google-stale' | 'none' | 'unavailable' };
 export const conciergePlanSchema = conciergeSearchSchema.pick({ query: true, rail: true, mode: true }).extend({
   needsLocation: z.boolean(), budget: z.boolean(), menu: z.boolean(), openNow: z.boolean(), firstStop: z.boolean(),
 }).strict();
@@ -203,6 +208,7 @@ export interface ConciergeDependencies {
   reconcile?(places: RecommendPlace[]): Promise<{ venues: RecommendVenue[]; hiddenPlaceIds: string[] }>;
   plan?(context: ConciergePlanContext, options: { signal: AbortSignal }): Promise<unknown>;
   menuEvidence?(search: ConciergeSearch): Promise<MenuEvidenceResult[]>;
+  costs?(cards: ConciergeCard[], size: number): Promise<Map<string, StopCost>>;
   /** The point Google gives for a place a request names: biased to `near`, or anywhere when `near` is null. Null when not found. */
   area?(name: string, near: Coordinate | null): Promise<Coordinate | null>;
   /** Listed places near `origin` with a hand-checked flight link, nearest first. */
@@ -660,10 +666,20 @@ export function createConciergeDiscovery(dependencies: ConciergeDependencies) {
       /\b(?:closer|nearest|closest)\b/i.test(said) ? 'closer' : '', /\bwithin walking distance\b/i.test(said) ? 'within walking distance' : '',
     ].filter(Boolean).join(' ');
     const exclusions = local.exclusions.map((target) => `, not ${target}`).join('');
+    const budget = input.budgetContext;
     const results = await Promise.all(wanted.needs.map((need) => searchStop({
+      budgetContext: !budget?.scope || budget.scope === need.need ? budget : undefined,
       location: input.location, quizAnswers: input.quizAnswers, preferences: input.preferences,
       messages: [{ role: 'user', content: compact(`${need.query} ${modifiers}${exclusions}`) }],
-    })));
+    }, { stopCount: budget?.scope ? 1 : wanted.needs.length })));
+    // A nearby option can fit its share yet leave too little for a pricier second stop.
+    if (budget && !budget.scope && !local.cheap) {
+      const total = results.reduce((sum, r) => sum + (r.cards[0]?.cost ? groupCost(r.cards[0].cost, budget.partySize) : 0), 0);
+      if (total > spendable(budget)) {
+        const price = (card: ConciergeCard) => card.cost ? groupCost(card.cost, budget.partySize) : Infinity;
+        for (const response of results) response.cards.sort((a, b) => price(a) - price(b));
+      }
+    }
     const cards: ConciergeCard[] = [];
     const stops: ConciergeProposedPlan['stops'] = [];
     const openNeeds: string[] = [];
@@ -678,7 +694,8 @@ export function createConciergeDiscovery(dependencies: ConciergeDependencies) {
     const missing = wanted.needs.filter((need) => openNeeds.includes(need.need)).map((need) => need.word);
     const caveats = [
       action ? 'These are the stops from your Proposed Plan: details only, availability is not guaranteed.'
-        : 'Nothing is saved until you choose Make it a Plan. Stops are the nearest matching listings: details only, availability is not guaranteed, and no times are set.',
+        : budget ? 'These are suggestions, not bookings. Check prices and availability before you go.'
+          : 'Nothing is saved until you choose Make it a Plan. Stops are the nearest matching listings: details only, availability is not guaranteed, and no times are set.',
       local.cheap ? 'Places Google lists above $$ are left out; prices are not verified.' : '',
       local.quiet ? 'Bytspot has no noise data, so quiet is not verified.' : '',
       'Search terms guide discovery, but listing matches do not verify every requested preference.',
@@ -692,8 +709,8 @@ export function createConciergeDiscovery(dependencies: ConciergeDependencies) {
     const title = listWords(wanted.needs.map((need) => need.word));
     const plan: ConciergeProposedPlan = {
       title: `${title.charAt(0).toUpperCase()}${title.slice(1)}`.slice(0, 80),
-      intent: compact(local.messages[0] ?? title).slice(0, 280) || title,
-      needs: wanted.needs.map((need) => need.need), partySize: wanted.partySize, stops, openNeeds,
+      intent: budget ? title : compact(local.messages[0] ?? title).slice(0, 280) || title,
+      needs: wanted.needs.map((need) => need.need), partySize: budget?.partySize ?? wanted.partySize, stops, openNeeds,
       area: areaName ? { label: areaName.slice(0, 80), lat: input.location.lat, lng: input.location.lng, timeZone: null } : null,
     };
     // "The first one" after a Proposed Plan means its first stop, in stop order.
@@ -756,13 +773,14 @@ export function createConciergeDiscovery(dependencies: ConciergeDependencies) {
     return launch ? { point: launch, basis: 'launch_market' } : null;
   }
 
-  return async (raw: ConciergeInput): Promise<ConciergeResponse> => {
-    const input = withStarterPrompts(conciergeDiscoverInput.parse(raw));
+  async function discover(input: ConciergeInput): Promise<ConciergeResponse> {
     // Reading the request needs no location; the anchor is only used for wording, never to search.
     const local = planConcierge({ ...input, location: input.location ?? { lat: LAUNCH_MARKET.lat, lng: LAUNCH_MARKET.lng } });
     if (local.blocked) return discoverOne(input);
     // An act on shown results resolves against the Plan's stops when the earlier request was a Plan.
-    const wanted = proposedPlanNeeds(local.messages);
+    const wanted = proposedPlanNeeds(local.messages) ?? (input.budgetContext?.partySize && !budgetQuestion(input.budgetContext)
+      && /\b(?:dinner|drinks?|coffee|events?|lunch|breakfast|brunch)\b/i.test(local.messages[0])
+      ? proposedPlanNeeds(['Plan', ...local.messages]) : null);
     if (!local.needsLocation) {
       if (!input.location) return result('needs_location', CONCIERGE_WHERE_REPLY);
       return wanted ? proposePlan({ ...input, location: input.location }, local, wanted) : discoverOne(input);
@@ -778,12 +796,41 @@ export function createConciergeDiscovery(dependencies: ConciergeDependencies) {
       return withTravel(await withAreaTimeZone(response), input.location ?? null, destination.point);
     }
     return input.location ? discoverOne(input) : result('needs_location', CONCIERGE_WHERE_REPLY);
+  }
+
+  return async (raw: ConciergeInput): Promise<ConciergeResponse> => {
+    const input = withStarterPrompts(conciergeDiscoverInput.parse(raw));
+    const turns = input.messages.filter(m => m.role === 'user').map(m => m.content);
+    if (/^(?:clear|remove|forget)(?: my| the)? budget[.!]?$/i.test(turns.at(-1)!)) {
+      const requests = input.budgetContext?.requests ?? readBudget(turns.slice(0, -1)).budget?.requests;
+      return requests?.length ? discover({ ...input, budgetContext: undefined, messages: requests.map(content => ({ role: 'user', content })) })
+        : result('empty', 'Budget cleared. What would you like to do?', [], ['Dinner and drinks', 'Coffee nearby']);
+    }
+    const { budget, problem } = readBudget(turns, input.budgetContext);
+    if (problem) return { ...result('empty', problem), budget: input.budgetContext };
+    if (!budget) return discover({ ...input, budgetContext: undefined });
+    const question = budgetQuestion(budget);
+    if (question && (!budget.requests.length || proposedPlanNeeds(budget.requests) || /\b(?:plan|evening|night)\b/i.test(budget.requests.join(' ')))) {
+      return { ...result('empty', question.reply, [], question.chips), budget };
+    }
+    const messages = budget.requests.map(request => ({ role: 'user' as const,
+      content: request.replace(/\bat\s+\d{1,2}(?::\d\d)?\s*(?:am|pm)\b/gi, ' ').trim() || request }));
+    const response = await discover({ ...input, budgetContext: budget, messages });
+    if (response.status !== 'ready') return { ...response, budget };
+    const priced = response.cards.flatMap(card => card.cost ? [groupCost(card.cost, budget.partySize)] : []);
+    const estimate = priced.reduce((sum, price) => sum + price, 0);
+    const exceeds = response.proposedPlan && estimate > spendable(budget);
+    const note = exceeds ? 'The estimated costs and allowances already exceed your budget. Try a cheaper option or adjust the limit.'
+      : budget.amountCents === 0 && !priced.includes(0) ? 'I couldn’t confirm free entry. Check before visiting.'
+        : 'I cannot verify prices for every stop.';
+    const reply = `${response.reply} ${note} ${question?.reply ?? ''}`.trim();
+    return { ...response, budget, reply, refinements: question?.chips ?? (response.proposal ? response.refinements : ['Make it cheaper', 'Clear budget', 'Closer']) };
   };
 }
 
 function createConciergeSearch(dependencies: ConciergeDependencies) {
   /** `areaLabel` is set when the server resolved a place the guest named; `location` is then that place. */
-  return async (raw: ConciergeInput, options: { areaLabel?: string } = {}): Promise<ConciergeResponse> => {
+  return async (raw: ConciergeInput, options: { areaLabel?: string; stopCount?: number } = {}): Promise<ConciergeResponse> => {
     const input = conciergeDiscoverInput.parse(raw);
     if (!input.location) return result('needs_location', CONCIERGE_WHERE_REPLY);
     const areaLabel = options.areaLabel ? options.areaLabel.slice(0, 80) : null;
@@ -857,9 +904,10 @@ function createConciergeSearch(dependencies: ConciergeDependencies) {
         try { bookings = await withDeadline(dependencies.tableBookings(bookingIds), 1000); } catch { bookings = new Map(); }
       }
       const cards: ConciergeCard[] = [];
+      const budget = input.budgetContext;
       const seenIds = new Set<string>();
       const seenPlaces = new Set<string>();
-      function append(v: RecommendVenue | null, p: RecommendPlace | null) {
+      function append(v: RecommendVenue | null, p: PricedPlace | null) {
         const spot = v ?? p!;
         if (plan.openNow && (stale || p?.isOpen !== true)) return;
         const fit = preferenceFit({ types: p?.types, primaryType: p?.primaryType, category: v?.category, priceLevel: p?.priceLevel, crowd: v?.crowd }, filter);
@@ -891,7 +939,14 @@ function createConciergeSearch(dependencies: ConciergeDependencies) {
         const booking = conciergeActionSchema.safeParse({ type: 'book_table', ...(placeId ? bookings.get(placeId) : undefined) });
         const actions: ConciergeAction[] = [{ type: 'directions' }, ...(websiteUrl ? [{ type: 'website' as const }] : []),
           ...(placeId && booking.success ? [booking.data] : []), { type: 'add_to_plan' }, { type: 'save' }];
-        cards.push({ id, kind: v ? 'venue' : 'place', placeId, name: spot.name, address: typeof spot.address === 'string' ? spot.address : '',
+        let cost: StopCost | undefined;
+        if (budget && p && !stale && (!v || v.googlePlaceId === p.placeId)) {
+          if (p.priceLevel === 'PRICE_LEVEL_FREE') cost = { source: 'free', label: 'Google · free entry', unitCents: 0, extrasCents: 0 };
+          else if (p.usdHighCents && ['eat_drink', 'nightlife'].includes(actualRail)) {
+            cost = { source: 'google', label: 'Google · upper end of range', unitCents: p.usdHighCents, extrasCents: 0 };
+          }
+        }
+        cards.push({ ...(cost && { cost }), id, kind: v ? 'venue' : 'place', placeId, name: spot.name, address: typeof spot.address === 'string' ? spot.address : '',
           lat: spot.lat, lng: spot.lng, category, rating, isOpen: stale || typeof p?.isOpen !== 'boolean' ? null : p.isOpen,
           photoUrl: null, crowd: null, reasons: reasons.slice(0, 3), capability: 'details',
           source: v ? 'bytspot' : stale ? 'google-stale' : 'google', rail: actualRail,
@@ -902,7 +957,26 @@ function createConciergeSearch(dependencies: ConciergeDependencies) {
       for (const place of places) {
         if (!venues.some((v) => sameSpot(v, place))) append(null, place);
       }
-      const selected = cards.sort((a, b) => Number(b.menuEvidence.length > 0) - Number(a.menuEvidence.length > 0)
+      if (budget) {
+        const linked = cards.filter(c => c.kind === 'venue');
+        let listed = new Map<string, StopCost>();
+        if (dependencies.costs && linked.length) {
+          try { listed = await withDeadline(dependencies.costs(linked, budget.partySize ?? 1), 1200); } catch { /* Keep provider ranges or unknown. */ }
+        }
+        for (const card of cards) {
+          const found = costSchema.safeParse(listed.get(card.id));
+          if (found.success) card.cost = found.data;
+          if (card.cost && ['eat_drink', 'nightlife'].includes(card.rail)) card.cost.extrasCents = Math.ceil(card.cost.unitCents / 4);
+        }
+      }
+      const available = budget ? spendable(budget) : 0;
+      function rank(card: ConciergeCard) {
+        if (!budget) return 0;
+        if (!card.cost) return Number.MAX_SAFE_INTEGER;
+        const cost = groupCost(card.cost, budget.partySize);
+        return !plan.cheap && cost * (options.stopCount ?? 1) <= available ? 0 : cost;
+      }
+      const selected = cards.sort((a, b) => rank(a) - rank(b) || Number(b.menuEvidence.length > 0) - Number(a.menuEvidence.length > 0)
         || distanceMeters(search.location, a) - distanceMeters(search.location, b) || a.id.localeCompare(b.id)).slice(0, 3);
       const wider = widerRadius(search.radius);
       if (selected.length === 0 && wider !== null && !plan.fixedRadius && !plan.action && !failed && !stale) {

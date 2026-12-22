@@ -75,6 +75,7 @@ app.use(partyStripeWebhookRouter);
 app.use('/vendor/locations', express.json({ limit: '11mb' }));
 app.use('/vendor/bookables', express.json({ limit: '11mb' }));
 app.use('/admin/venues', express.json({ limit: '4mb' }));
+app.use('/trpc/events.media.cover', express.json({ limit: '11mb' }));
 app.use(express.json({ limit: '1mb' }));
 
 // Global rate limiting: 300 requests per 15 min per signed-in account, or per IP when signed out

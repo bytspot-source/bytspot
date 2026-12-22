@@ -2,6 +2,7 @@ import { Router, type Response } from 'express';
 import { config } from '../config';
 import { db } from '../lib/db';
 import { captureError } from '../lib/observability';
+import { posterSelect, posterURL } from '../services/partyCovers';
 import { noteShareView } from '../services/shareViews';
 import { shareLinkExpired, shareLinkExpiry } from '../trpc/partyRouter';
 import {
@@ -83,7 +84,7 @@ function cacheSeconds(
 interface PublicParty {
   title: string; tagline: string; hostName: string;
   when: string; venue: string | null; disclosureNote: string; tier: string; access: string;
-  coverUrl: string | null; shareUrl: string; userAgent: string | undefined;
+  coverUrl: string | null; thumbnailUrl: string | null; shareUrl: string; userAgent: string | undefined;
 }
 
 function renderPage(party: PublicParty): string {
@@ -111,7 +112,7 @@ function renderPage(party: PublicParty): string {
     ogTitle: title,
     ogDescription: description,
     shareUrl: party.shareUrl,
-    ogImage: party.coverUrl,
+    ogImage: party.thumbnailUrl,
     kicker: 'Party pass',
     heading: title,
     mediaHtml: cover,
@@ -156,7 +157,7 @@ partyLandingRouter.get('/party/:partyId', async (req, res) => {
       where: { id: partyId, status: 'published', moderationHiddenAt: null, host: { suspendedAt: null } },
       // Only the media id is needed to build the cover URL. Selecting the row
       // wholesale would stream the image binary out of Postgres on every open.
-      include: { host: { select: { name: true } }, media: { where: { kind: 'cover' }, take: 1, select: { id: true } } },
+      include: { host: { select: { name: true } }, media: posterSelect },
     });
   } catch (err) {
     // A database outage is not "this party does not exist". Telling a guest the
@@ -174,7 +175,7 @@ partyLandingRouter.get('/party/:partyId', async (req, res) => {
   if (!party || shareLinkExpired(party)) return sendNotFound(res);
   noteShareView('party', party.id, req.get('user-agent'));
 
-  const cover = party.media[0];
+  const cover = party.media.find(m => m.kind === 'cover');
   // An approval door on Discover is reachable by strangers; its place waits for approval.
   const discoverListed = party.accessMode === 'private-approval' && party.showOnDiscover;
   const venue = party.locationDisclosure === 'public' && !discoverListed ? party.venueName : null;
@@ -187,6 +188,7 @@ partyLandingRouter.get('/party/:partyId', async (req, res) => {
     disclosureNote: discoverListed ? DISCLOSURE_NOTE['after-approval'] : (DISCLOSURE_NOTE[party.locationDisclosure] ?? DISCLOSURE_NOTE.withheld),
     tier: party.requiredMembershipTier,
     access: ACCESS_LABEL[party.accessMode] ?? party.accessMode,
+    thumbnailUrl: posterURL(party.media) ?? null,
     coverUrl: cover ? `${config.publicApiUrl}/media/parties/${encodeURIComponent(cover.id)}` : null,
     shareUrl: `${config.partyShareBaseUrl}/party/${encodeURIComponent(party.id)}`,
     userAgent: req.get('user-agent'),

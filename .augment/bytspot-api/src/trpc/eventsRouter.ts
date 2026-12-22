@@ -12,6 +12,7 @@ import { partySessionAuthoringRouter } from './partySessionAuthoringRouter';
 import { router, publicProcedure, protectedProcedure, rateLimitMiddleware } from './trpc';
 import { db } from '../lib/db';
 import { discoverablePartyWhere, discoverDoor, filterDiscoverableParties, partySessionPriceFloors, type DiscoverablePartyFacts } from '../services/primePathCandidates';
+import { partyCovers } from '../services/partyCovers';
 import { hostDiscoveryTags } from '../services/hostTaxonomy';
 import { capabilityForAccessMode } from '../services/bookableProjection';
 import { distanceMeters } from '../services/checkinProof';
@@ -28,7 +29,7 @@ function partyDistanceMiles(fromLat: number, fromLng: number, lat: number | null
   return distanceMeters({ lat: fromLat, lng: fromLng }, { lat, lng }) / METERS_PER_MILE;
 }
 import { hostBandsRouter } from './hostBandsRouter';
-import { hostDestinationsRouter, partyArrivalRouter, partyControlRouter, partyDraftsRouter, partyInvite, partyMediaRouter, partyMediaUrl, partyPassRouter, partyPublish, partyRecapRouter, partyRsvpRouter, partySessionsRouter, partyTicketsRouter } from './partyRouter';
+import { hostDestinationsRouter, partyArrivalRouter, partyControlRouter, partyDraftsRouter, partyInvite, partyMediaRouter, partyPassRouter, partyPublish, partyRecapRouter, partyRsvpRouter, partySessionsRouter, partyTicketsRouter } from './partyRouter';
 import { cached } from '../lib/redis';
 import { blockedUserIds } from '../services/safety';
 import { config } from '../config';
@@ -306,12 +307,7 @@ export const eventsRouter = router({
         : [];
       const grantedMap = new Map(granted.map((row) => [row.partyId, row._count._all]));
       const sessionFloors = await partySessionPriceFloors(answering.map((row) => row.party.id), new Date());
-      // Only the cover: a published party's cover is already public, while
-      // album and recap photos keep their own read rules.
-      const covers = answering.length > 0
-        ? await db.partyMedia.findMany({ where: { partyId: { in: answering.map((row) => row.party.id) }, kind: 'cover' }, select: { id: true, partyId: true } })
-        : [];
-      const coverMap = new Map(covers.map((media) => [media.partyId, partyMediaUrl(media.id)]));
+      const coverMap = await partyCovers(answering.map((row) => row.party.id));
       // Credits only after the performer accepted, and only on music surfaces.
       const credits = input.music && answering.length > 0
         ? await db.partyPerformer.findMany({
@@ -359,7 +355,7 @@ export const eventsRouter = router({
             // The terms travel with the number: a `minimum` floor is not a
             // price a guest can pay, and the card has to say bottles are extra.
             sessionsFrom: sessionFloors.get(party.id) ?? null,
-            coverURL: coverMap.get(party.id) ?? null,
+            ...(coverMap.get(party.id) ?? { coverURL: null }),
             music: musicListing(party),
             entry: musicEntry(party.accessMode, party.ticketTiers),
             ...(input.music ? { performers: creditMap.get(party.id) ?? [] } : {}),

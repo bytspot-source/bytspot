@@ -31,7 +31,7 @@ function recapRow(overrides: { status?: string; recapPublishedAt?: Date | null }
   return { ...row, kind: 'recap', party: { ...row.party, recapPublishedAt } };
 }
 
-async function get(authorization?: string, path = '/media/parties/media-1'): Promise<{ status: number; corp: string | null; contentType: string | null; cacheControl: string | null; body: Buffer }> {
+async function get(authorization?: string, path = '/media/parties/media-1', range?: string): Promise<{ status: number; range: string | null; corp: string | null; contentType: string | null; cacheControl: string | null; body: Buffer }> {
   const app = express();
   // Mirrors src/index.ts, where the default helmet policy applies to this route.
   app.use(helmet());
@@ -41,11 +41,11 @@ async function get(authorization?: string, path = '/media/parties/media-1'): Pro
   const port = typeof address === 'object' && address ? address.port : 0;
   try {
     const res = await fetch(`http://127.0.0.1:${port}${path}`, {
-      headers: authorization ? { authorization } : {},
+      headers: { ...(authorization && { authorization }), ...(range && { range }) },
     });
     const body = Buffer.from(await res.arrayBuffer());
     return {
-      status: res.status,
+      status: res.status, range: res.headers.get('content-range'),
       corp: res.headers.get('cross-origin-resource-policy'),
       contentType: res.headers.get('content-type'),
       cacheControl: res.headers.get('cache-control'),
@@ -80,6 +80,20 @@ test('party media is served as raw binary, not a JSON-serialised byte map', asyn
   assert.equal(res.status, 200);
   assert.deepEqual(res.body, pngBytes);
   assert.equal(res.contentType, 'image/png');
+});
+
+test('Motion Cover serves seekable video only when published', async () => {
+  const movie = { ...mediaRow('published'), kind: 'motion', mimeType: 'video/mp4' };
+  partyMedia.findUnique = async () => movie;
+  const read = (range: string) => get(undefined, undefined, range);
+  const head = await read('bytes=0-1');
+  assert.equal(head.status, 206);
+  assert.equal(head.range, 'bytes 0-1/8');
+  assert.deepEqual(head.body, pngBytes.subarray(0, 2));
+  assert.deepEqual((await read('bytes=-2')).body, pngBytes.subarray(-2));
+  assert.equal((await read('bytes=8-')).status, 416);
+  movie.party.status = 'draft';
+  assert.equal((await read('bytes=0-')).status, 404);
 });
 
 test('draft media stays same-origin', async () => {

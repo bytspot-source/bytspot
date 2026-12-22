@@ -15,6 +15,8 @@ import { latestCrowdByVenue } from '../services/latestCrowd';
 import { boundingBoxWhere } from '../services/geoBox';
 import { legsForPlan, sequenceForAppend, type PlanLegSource } from '../services/planLegs';
 import { stampForPlanItem } from '../services/planStops';
+import { mediaUrl as vendorMediaUrl } from '../vendor/media';
+import { linkedVendorMedia } from '../services/venueMedia';
 import { listedBooking, listedCover, listedStopsInput, listedVenueSelect, listPlanStops, planVenueSelect, publicListing, publicListingWhere, stopContact, type ListedVenue } from '../services/planListedStops';
 import { listedStopNeed } from '../services/discoveryTaxonomy';
 import { googleIdentity } from '../services/conciergeDiscovery';
@@ -26,7 +28,7 @@ import { areaTimeZone } from '../services/areaTimeZone';
 import { ensureTableBookingLinks, tableBookingLinkFor } from '../services/tableBookingLinks';
 import { protectedProcedure, rateLimitMiddleware, router } from './trpc';
 import { resolveCardFacts, resolvePlaceContact, resolvePlaceHours, resolvePlaceLocation } from './placesRouter';
-import { partyMediaUrl } from './partyRouter';
+import { partyCovers, posterSelect, posterURL } from '../services/partyCovers';
 import { dispatchPlanChanged, dispatchPlanDecided, dispatchPlanInvited, dispatchPlanItemAdded, dispatchPlanJoined, type PlanChange } from '../services/planAlerts';
 import { filteredText } from '../lib/contentFilter';
 import { CAR_PROVIDERS, HANDOFF_NEED, RIDE_PROVIDERS, carTitle, handoffView, rideTitle } from '../services/planHandoffs';
@@ -280,10 +282,14 @@ const planInclude = {
       // Where each item is, for "Get there". Only a point and a label.
       coffeeSpot: { select: destinationSpotSelect },
       venue: { select: planVenueSelect },
-      offer: { select: { priceCents: true, location: { select: { label: true, address: true, lat: true, lng: true } } } },
+      offer: { select: { priceCents: true, location: { select: {
+        label: true, address: true, lat: true, lng: true, state: true,
+        seller: listedVenueSelect.menuLocation.select.seller, media: listedVenueSelect.menuLocation.select.media,
+      } } } },
       party: {
         select: {
           venueName: true,
+          media: posterSelect, status: true, moderationHiddenAt: true,
           locationDisclosure: true,
           arrivalVenue: { select: { name: true, address: true, lat: true, lng: true } },
         },
@@ -457,6 +463,14 @@ async function withPlanTimeZone<T extends { latitude: number | null; longitude: 
   return { ...plan, timeZone: await areaTimeZone({ lat: plan.latitude, lng: plan.longitude }) };
 }
 
+function itemThumbnail(item: LoadedItem) {
+  if (item.partyId) {
+    return item.party?.status === 'published' && !item.party.moderationHiddenAt ? posterURL(item.party.media) : undefined;
+  }
+  const photo = linkedVendorMedia(item.offer?.location)?.rows[0];
+  return photo && vendorMediaUrl(photo.id);
+}
+
 function serializePlan(plan: LoadedPlan, now: Date, viewerUserId: string,
   facts: PartyBookingFacts = { granted: new Set(), deletionBlocked: new Set() }) {
   const bookedPartyIds = bookedPartyIdsForPlan(plan, facts.granted);
@@ -491,6 +505,7 @@ function serializePlan(plan: LoadedPlan, now: Date, viewerUserId: string,
       needKind: item.needKind,
       title: item.title,
       partyId: item.partyId,
+      thumbnailURL: itemThumbnail(item),
       coffeeReservationId: item.coffeeReservationId,
       coffeeSpotId: item.coffeeSpotId ?? undefined,
       selectionKey: item.selectionKey ?? undefined,
@@ -991,11 +1006,7 @@ export const planRouter = router({
           : [];
         const grantedMap = new Map(granted.map((row) => [row.partyId, row._count._all]));
         const sessionFloors = await partySessionPriceFloors(shown.map((party) => party.id), new Date());
-        // Only the cover, as events.nearby sends it: a published party's cover is already public.
-        const covers = shown.length
-          ? await db.partyMedia.findMany({ where: { partyId: { in: shown.map((party) => party.id) }, kind: 'cover' }, select: { id: true, partyId: true } })
-          : [];
-        const coverMap = new Map(covers.map((media) => [media.partyId, partyMediaUrl(media.id)]));
+        const coverMap = await partyCovers(shown.map((party) => party.id));
         return { offerings: shown
           .map((party) => {
             // The shared gate already refuses any room that withholds its
@@ -1023,7 +1034,7 @@ export const planRouter = router({
               // Null when this Party sells no session a guest could still
               // take, which is a different fact from one that costs nothing.
               sessionsFrom: sessionFloors.get(party.id) ?? null,
-              coverURL: coverMap.get(party.id) ?? null,
+              ...(coverMap.get(party.id) ?? { coverURL: null }),
             };
           }) };
       }
@@ -1281,15 +1292,17 @@ export const planRouter = router({
         const listed = stopTableLink(item);
         const lookup = googleItems.has(item.id) ? placeId : null;
         const [facts, hours, google] = await Promise.all([
-          lookup ? cardFactsResolver(lookup) : null, lookup ? placeHoursResolver(lookup) : null,
+          lookup ? cardFactsResolver(lookup, 200) : null, lookup ? placeHoursResolver(lookup) : null,
           lookup && !listed ? placeContactResolver(lookup) : null,
         ]);
         const contact = stopContact(venue, google);
+        const cover = venue && listedCover(venue);
         const at = item.guestBookedFor ?? item.arrivesAt ?? plan.startsAt ?? null;
         return {
           itemId: item.id,
           placeId,
-          photoUrl: (venue && listedCover(venue)) ?? facts?.photoUrl ?? null,
+          photoUrl: cover ?? facts?.photoUrl ?? null,
+          photoAttribution: cover ? undefined : facts?.photoAttribution,
           rating: facts?.rating ?? null,
           price: facts?.price ?? null,
           // At the stop's own time when the Plan has one; otherwise unknown, never "now".

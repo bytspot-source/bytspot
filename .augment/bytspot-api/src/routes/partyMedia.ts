@@ -23,8 +23,8 @@ function notFound(res: Response) {
 // Prisma 6 returns a Bytes column as Uint8Array, and Express only treats a
 // real Buffer as a binary body — a Uint8Array falls through to res.json()
 // and ships `{"0":255,"1":216,...}`, which no image decoder accepts.
-function sendMedia(res: Response, media: { mimeType: string; bytes: Uint8Array }, cacheControl: string, crossOrigin: boolean) {
-  const bytes = Buffer.from(media.bytes);
+function sendMedia(res: Response, media: { mimeType: string; bytes: Uint8Array }, cacheControl: string, crossOrigin: boolean, range?: string) {
+  const bytes = Buffer.from(media.bytes.buffer, media.bytes.byteOffset, media.bytes.byteLength);
   res.setHeader('Content-Type', media.mimeType);
   res.setHeader('Content-Length', String(bytes.length));
   res.setHeader('X-Content-Type-Options', 'nosniff');
@@ -35,6 +35,21 @@ function sendMedia(res: Response, media: { mimeType: string; bytes: Uint8Array }
   // and the guest sees a broken poster. The share page's CSP already allows
   // this origin; CORP is a separate opt-in and was missed.
   if (crossOrigin) res.setHeader('Cross-Origin-Resource-Policy', 'cross-origin');
+  if (media.mimeType === 'video/mp4') {
+    res.setHeader('Accept-Ranges', 'bytes');
+    if (range) {
+      const match = /^bytes=(\d*)-(\d*)$/.exec(range);
+      const start = match?.[1] ? Number(match[1]) : Math.max(0, bytes.length - Number(match?.[2]));
+      const end = match?.[1] && match[2] ? Math.min(Number(match[2]), bytes.length - 1) : bytes.length - 1;
+      if (!match || start > end) {
+        res.setHeader('Content-Range', 'bytes */' + bytes.length);
+        res.removeHeader('Content-Length');
+        return res.status(416).end();
+      }
+      res.setHeader('Content-Range', `bytes ${start}-${end}/${bytes.length}`);
+      return res.status(206).send(bytes.subarray(start, end + 1));
+    }
+  }
   return res.status(200).send(bytes);
 }
 
@@ -81,7 +96,7 @@ partyMediaRouter.get('/media/parties/:mediaId', async (req, res) => {
 
   // Only published media is relaxed to cross-origin. Draft media is owner-only
   // via an Authorization header, which an <img> cannot send.
-  return sendMedia(res, media, published ? 'public, max-age=86400' : 'private, no-store', published);
+  return sendMedia(res, media, published ? 'public, max-age=86400' : 'private, no-store', published, req.headers.range);
 });
 
 // A Private Sale's item photo is part of what its share link shows, so anyone

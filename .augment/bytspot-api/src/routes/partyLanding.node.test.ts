@@ -130,6 +130,13 @@ test('The cover survives the global image policy, and scripts do not', async () 
   assert.ok(!/script-src[^;]*unsafe/.test(csp ?? ''), csp ?? 'no CSP');
 });
 
+test('social previews use the crop while the landing page shows the whole poster', async () => {
+  party.findFirst = async () => ({ ...published, media: [{ id: 'square', kind: 'thumbnail' }, { id: 'poster', kind: 'cover' }] });
+  const { html } = await get('party-1');
+  assert.match(html, /og:image[^>]*\/media\/parties\/square/);
+  assert.match(html, /<img class="cover" src="[^"]*\/media\/parties\/poster"/);
+});
+
 test('A party title cannot inject markup into the page', async () => {
   party.findFirst = async () => ({ ...published, title: '</title><script>alert(1)</script>' });
   const { html } = await get('party-1');

@@ -15,6 +15,8 @@ import { latestCrowdByVenue } from '../services/latestCrowd';
 import { boundingBoxWhere } from '../services/geoBox';
 import { legsForPlan, sequenceForAppend, type PlanLegSource } from '../services/planLegs';
 import { stampForPlanItem } from '../services/planStops';
+import { mediaUrl as vendorMediaUrl } from '../vendor/media';
+import { linkedVendorMedia } from '../services/venueMedia';
 import { listedBooking, listedCover, listedStopsInput, listedVenueSelect, listPlanStops, planVenueSelect, publicListing, publicListingWhere, stopContact, type ListedVenue } from '../services/planListedStops';
 import { listedStopNeed } from '../services/discoveryTaxonomy';
 import { googleIdentity } from '../services/conciergeDiscovery';
@@ -280,7 +282,10 @@ const planInclude = {
       // Where each item is, for "Get there". Only a point and a label.
       coffeeSpot: { select: destinationSpotSelect },
       venue: { select: planVenueSelect },
-      offer: { select: { priceCents: true, location: { select: { label: true, address: true, lat: true, lng: true } } } },
+      offer: { select: { priceCents: true, location: { select: {
+        label: true, address: true, lat: true, lng: true, state: true,
+        seller: listedVenueSelect.menuLocation.select.seller, media: listedVenueSelect.menuLocation.select.media,
+      } } } },
       party: {
         select: {
           venueName: true,
@@ -458,6 +463,14 @@ async function withPlanTimeZone<T extends { latitude: number | null; longitude: 
   return { ...plan, timeZone: await areaTimeZone({ lat: plan.latitude, lng: plan.longitude }) };
 }
 
+function itemThumbnail(item: LoadedItem) {
+  if (item.partyId) {
+    return item.party?.status === 'published' && !item.party.moderationHiddenAt ? posterURL(item.party.media) : undefined;
+  }
+  const photo = linkedVendorMedia(item.offer?.location)?.rows[0];
+  return photo && vendorMediaUrl(photo.id);
+}
+
 function serializePlan(plan: LoadedPlan, now: Date, viewerUserId: string,
   facts: PartyBookingFacts = { granted: new Set(), deletionBlocked: new Set() }) {
   const bookedPartyIds = bookedPartyIdsForPlan(plan, facts.granted);
@@ -492,7 +505,7 @@ function serializePlan(plan: LoadedPlan, now: Date, viewerUserId: string,
       needKind: item.needKind,
       title: item.title,
       partyId: item.partyId,
-      thumbnailURL: item.party?.status === 'published' && !item.party.moderationHiddenAt ? posterURL(item.party.media) : undefined,
+      thumbnailURL: itemThumbnail(item),
       coffeeReservationId: item.coffeeReservationId,
       coffeeSpotId: item.coffeeSpotId ?? undefined,
       selectionKey: item.selectionKey ?? undefined,

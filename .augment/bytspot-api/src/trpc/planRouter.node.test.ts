@@ -2431,6 +2431,19 @@ function planItemFixture(overrides: Record<string, unknown> = {}) {
 const verdictOf = (result: any, check: string) =>
   result.checks.find((entry: any) => entry.check === check)?.verdict;
 
+test('saved offer thumbnails use only the active business location’s approved photo', async () => {
+  const location = { state: 'ACTIVE', seller: { state: 'ACTIVE' }, media: [{ id: 'partner-cover' }] };
+  plan.findUnique = async ({ include }: any) => {
+    const photos = include.items.include.offer.select.location.select.media;
+    assert.deepEqual(photos.where, { kind: { in: ['cover', 'gallery'] }, reviewStatus: 'approved' });
+    return planFixture({ items: [planItemFixture({ offerId: 'won', offer: { priceCents: 0, location } })] });
+  };
+  const read = async () => (await guest().plans.get({ planId: 'plan-1' })).items[0].thumbnailURL;
+  assert.match(await read() ?? '', /media\/vendor\/partner-cover$/);
+  location.seller.state = 'SUSPENDED';
+  assert.equal(await read(), undefined);
+});
+
 test('Plan reads current offers only, including free but not cancelled; estimates are not price guarantees', async () => {
   const item = planItemFixture({ offerId: 'won', offer: { priceCents: 0, location: null } });
   const row = planFixture({ items: [item, { ...item, id: 'gone', status: 'cancelled' }, planItemFixture({ id: 'no-price' })] });

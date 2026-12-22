@@ -702,6 +702,131 @@ test('cheap keeps $ and $$, drops a known higher price, and marks an unlisted on
   assert.match(amount.reply, /cannot verify prices/);
 });
 
+test('budget questions preserve the activity, group, and destination without putting money into shared intent', async () => {
+  const areas: string[] = [];
+  const discover = service({ area: async name => { areas.push(name); return HERE; }, places: planPlaces() });
+  const start = await discover(plain('I have $300. Plan a nice evening for four people in Atlanta.'));
+  assert.deepEqual(start.refinements, ['Total', 'Per person']);
+  assert.equal(start.budget?.partySize, 4);
+  const follow = await discover({ ...plain('Total'), budgetContext: start.budget });
+  assert.match(follow.reply, /include/);
+  const plan = await discover({ ...plain('Dinner and drinks'), budgetContext: follow.budget });
+  assert.deepEqual(areas, ['Atlanta']);
+  assert.equal(plan.budget?.amountCents, 30000);
+  assert.equal(plan.budget?.basis, 'total');
+  assert.deepEqual(plan.proposedPlan?.needs, ['dining', 'nightlife']);
+  assert.doesNotMatch(plan.proposedPlan!.intent, /300|budget/);
+  assert.equal(plan.cards[0].cost, undefined);
+  assert.equal(conciergeDiscoverOutput.safeParse(plan).success, true);
+  const raised = await discover({ ...plain('I can spend another $50'), budgetContext: plan.budget });
+  assert.equal(raised.budget?.amountCents, 35000);
+  assert.deepEqual(raised.proposedPlan?.needs, plan.proposedPlan?.needs);
+  const clear = await discover({ ...plain('Clear budget'), budgetContext: raised.budget });
+  assert.equal(clear.budget, undefined);
+  assert.deepEqual(clear.proposedPlan?.needs, plan.proposedPlan?.needs);
+});
+
+test('money after planning, exact cents, group adjustments, limits and scoped spending', async () => {
+  const discover = service({ places: planPlaces() });
+  const single = await discover(plain('My budget is $200'));
+  assert.match(single.reply, /How many/);
+  const pair = await discover(plain('$500 for both of us'));
+  assert.equal(pair.budget?.partySize, 2);
+  assert.match(pair.reply, /include/);
+  const each = await discover(plain('$50.01 each for 6 people'));
+  assert.equal(each.budget?.amountCents, 5001);
+  assert.equal(each.budget?.partySize, 6);
+  assert.equal(each.budget?.basis, 'each');
+  assert.match(each.reply, /include/);
+  const plan = await discover(plain('Plan dinner and drinks for 4', 'My budget is $200', 'Total', 'Make it cheaper'));
+  assert.equal(plan.budget?.amountCents, 20000);
+  assert.equal(plan.proposedPlan?.partySize, 4);
+  assert.deepEqual(plan.proposedPlan?.needs, ['dining', 'nightlife']);
+  const edited = await discover({ ...plain('$55.00 per person for 6 people'), budgetContext: plan.budget });
+  assert.equal(edited.budget?.basis, 'each');
+  assert.equal(edited.proposedPlan?.partySize, 6);
+  const scoped = await discover({ ...plain('Under $80 for dinner'), budgetContext: plan.budget });
+  assert.equal(scoped.budget?.scope, 'dining');
+  assert.deepEqual(scoped.proposedPlan?.needs, plan.proposedPlan?.needs);
+  assert.equal((await discover(plain('Plan dinner for 2 with $0'))).budget?.amountCents, 0);
+  for (const value of ['$100,000.01', '$50.123', '-$4', '$-5', '$100,000 each for 2 people', '$20 for 21 people']) {
+    const invalid = await discover(plain(value));
+    assert.equal(invalid.budget, undefined, value);
+    assert.match(invalid.reply, /100,000/, value);
+  }
+  const fresh = await discover({ ...plain('Find coffee nearby'), budgetContext: plan.budget });
+  assert.equal(fresh.budget, undefined);
+});
+
+test('trip budget covers several days; booked flights and excluded transport are not counted', async () => {
+  const discover = service({ area: async () => HERE, places: planPlaces() });
+  const trip = await discover(plain('Plan a three-day trip to Miami for two people with $1,500.', 'Total'));
+  assert.equal(trip.proposedPlan?.area?.label, 'Miami');
+  assert.equal(trip.budget?.amountCents, 150000);
+  assert.equal(trip.budget?.days, 3);
+  assert.equal(trip.budget?.flights, true);
+  assert.equal(trip.budget?.stay, true);
+  assert.equal(trip.budget?.transport, true);
+  const adjusted = await discover({ ...plain('I already booked my flight.'), budgetContext: trip.budget });
+  assert.equal(adjusted.budget?.flights, false);
+  const drive = await discover({ ...plain('excluding transportation'), budgetContext: adjusted.budget });
+  assert.equal(drive.budget?.transport, false);
+  assert.equal(drive.proposedPlan?.area?.label, 'Miami');
+});
+
+test('ranking budgets across stops, tax allowance, cheaper alternatives, and missing data', async () => {
+  let calls = 0;
+  const discover = service({ venues: async search => search.query === 'restaurant' ? [
+    venue({ category: 'restaurant', id: 'near', googlePlaceId: null }),
+    venue({ category: 'restaurant', id: 'far', googlePlaceId: null, lat: 40.002 }),
+  ] : [venue({ category: 'bar', id: 'bar', googlePlaceId: null })],
+  costs: async () => {
+    calls++;
+    return new Map(['near', 'far', 'bar'].map((id, i) => [id, { source: 'listing', label: 'Dinner', unitCents: [12000, 4800, 3200][i], extrasCents: 0 }]));
+  } });
+  await discover(plain('Plan dinner and drinks for 4'));
+  assert.equal(calls, 0);
+  const normal = await discover(plain('Plan dinner and drinks for 4 with $400 total'));
+  assert.equal(normal.cards[0].id, 'near');
+  const cheap = await discover({ ...plain('Make it cheaper'), budgetContext: normal.budget });
+  assert.equal(cheap.cards[0].id, 'far');
+  assert.equal(cheap.cards[0].cost?.extrasCents, 1200);
+  const limited = await discover(plain('Plan dinner and drinks for 4 with $120 total'));
+  assert.equal(limited.cards[0].id, 'far');
+  assert.doesNotMatch(limited.reply, /exceed/);
+  const over = await discover(plain('Plan dinner and drinks for 4 with $90 total'));
+  assert.match(over.reply, /exceed/);
+  const failed = await service({ venues: async () => [venue()], costs: async () => { throw new Error('down'); } })(plain('coffee under $50'));
+  assert.equal(failed.cards[0].cost, undefined);
+  assert.doesNotMatch(failed.reply, /within budget/);
+});
+
+test('an expensive second stop can use the room saved by choosing a lower first price', async () => {
+  const discover = service({ places: async search => ({ source: 'google', places: search.query === 'restaurant'
+    ? [ { ...place({ primaryType: 'restaurant', placeId: 'close' }), usdHighCents: 4000 },
+      { ...place({ primaryType: 'restaurant', placeId: 'lower', lat: 40.002 }), usdHighCents: 2500 } ]
+    : [{ ...place({ primaryType: 'bar', placeId: 'bar' }), usdHighCents: 5000 }] }) });
+  const start = await discover(plain('Plan dinner and drinks for 2 with $200?'));
+  assert.deepEqual(start.refinements, ['Total', 'Per person']);
+  const initial = await discover({ ...plain('Total'), budgetContext: start.budget });
+  const plan = await discover({ ...plain('at 7pm'), budgetContext: initial.budget });
+  assert.equal(plan.cards[0].placeId, 'lower');
+  assert.equal(plan.cards[0].cost?.source, 'google');
+  assert.match(plan.budget!.requests[0], /7pm/);
+  assert.doesNotMatch(plan.reply, /exceed/);
+});
+
+test('a free request favors confirmed free entry and stale data never supplies an estimate', async () => {
+  const places = [place({ primaryType: 'tourist_attraction', placeId: 'unknown' }),
+    place({ primaryType: 'tourist_attraction', placeId: 'free', priceLevel: 'PRICE_LEVEL_FREE', lat: 40.003 })];
+  const ready = await service({ places: async () => ({ source: 'google', places }) })(plain('Free things to do'));
+  assert.equal(ready.cards[0].cost?.unitCents, 0);
+  assert.equal(ready.cards[1].cost, undefined);
+  const cached = await service({ places: async () => ({ source: 'google-stale', places }) })(plain('Free things to do'));
+  assert.ok(cached.cards.every(c => !c.cost));
+  assert.match(cached.reply, /confirm free entry/);
+});
+
 test('quiet and saved avoids leave out matching listing types, and say quiet is not verified', async () => {
   const places = [
     place({ placeId: 'club', name: 'Loud Club', types: ['night_club', 'bar'], primaryType: 'night_club' }),

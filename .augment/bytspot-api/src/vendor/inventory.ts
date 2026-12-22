@@ -291,10 +291,14 @@ export async function liveCardsAtVenue(input: z.infer<typeof venueInventoryInput
     select: { id: true },
   });
   if (!venue) return [];
+  return liveCardsForVenues([venue.id], now);
+}
+
+export async function liveCardsForVenues(venueIds: string[], now: Date): Promise<InventoryCard[]> {
   const windows = await db.vendorAvailabilityWindow.findMany({
-    where: { ...LIVE_WINDOW, location: { state: 'ACTIVE', menuVenueId: venue.id } },
+    where: { ...LIVE_WINDOW, location: { state: 'ACTIVE', menuVenueId: { in: venueIds } } },
     include: CARD_INCLUDE,
-    take: 50,
+    take: Math.min(200, venueIds.length * 50),
   });
   const cards = await toCards(windows, now);
   return cards.sort((a, b) => a.nextSlot.startsAt.localeCompare(b.nextSlot.startsAt));

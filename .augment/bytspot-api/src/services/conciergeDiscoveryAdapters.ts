@@ -12,7 +12,13 @@ import { areaTimeZone } from './areaTimeZone';
 import {
   AVIATION_BOOKING_PROVIDERS, BOOKING_PROVIDERS, bookingLinkExpired, bookingLinkFresh, bookingUrlError, type BookingProvider,
 } from './bookingProviders';
-import { DISCOVERY_RAILS } from './discoveryTaxonomy';
+import { DISCOVERY_RAILS, listedStopNeed } from './discoveryTaxonomy';
+import { liveCardsForVenues } from '../vendor/inventory';
+import { blockedUserIds } from './safety';
+import { discoverablePartyWhere, filterDiscoverableParties } from './primePathCandidates';
+import { musicEntry } from './partyMusic';
+import { groupCost, type StopCost } from './conciergeBudget';
+import type { ConciergeCard, ConciergeInput } from './conciergeDiscovery';
 import { conciergePlacesSearch, discoveryBounds } from './conciergePlaces';
 import type { RecommendPlace, RecommendVenue } from './recommendations';
 import { findMenuEvidence } from './menuEvidence';
@@ -222,6 +228,54 @@ export async function conciergeTravelOptions(origin: { lat: number; lng: number 
     }));
 }
 
-export const discoverConcierge = createConciergeDiscovery({ venues: conciergeVenues, places: conciergePlacesSearch,
-  reconcile: conciergeReconcilePlaces, plan: conciergePlanner, menuEvidence: findMenuEvidence, tableBookings: conciergeTableBookings,
-  area: conciergePlanArea, travel: conciergeTravelOptions, timeZone: (point) => areaTimeZone(point) });
+async function publicTickets(ids: string[], userId: string, now: Date) {
+  if (!ids.length) return [];
+  const [blocked, user] = await Promise.all([blockedUserIds(userId), db.user.findUnique({ where: { id: userId }, select: { membershipTier: true } })]);
+  const rows = await db.party.findMany({
+    where: { ...discoverablePartyWhere(now, [...blocked]), arrivalVenueId: { in: ids }, audienceCircleIds: { isEmpty: true },
+      startsAt: { gt: now }, cancelledAt: null },
+    select: { id: true, title: true, capacity: true, admissionPaused: true, status: true, closedAt: true, endsAt: true, startsAt: true,
+      accessMode: true, requiredMembershipTier: true, audienceCircleIds: true, templateId: true, locationDisclosure: true,
+      shareLinkExpiresAt: true, arrivalVenueId: true, ticketTiers: true, lat: true, lng: true },
+    orderBy: { startsAt: 'asc' }, take: 50,
+  });
+  return filterDiscoverableParties(rows.map(p => ({ ...p, latitude: p.lat, longitude: p.lng })), {
+    userTier: user?.membershipTier ?? '', userCircleIds: new Set(), attachedPartyIds: new Set(), now,
+  });
+}
+
+export async function conciergeCosts(cards: ConciergeCard[], size: number, userId: string): Promise<Map<string, StopCost>> {
+  const costs = new Map<string, StopCost>();
+  const now = new Date();
+  const venues = new Map(cards.map(c => [c.id, c]));
+  const [inventory, tickets] = await Promise.allSettled([
+    liveCardsForVenues([...venues.keys()], now),
+    publicTickets(cards.filter(c => c.rail === 'events').map(c => c.id), userId, now),
+  ]);
+  function offer(id: string, source: StopCost['source'], label: string, unitCents: number) {
+    const proposed = { source, label: label.slice(0, 240), unitCents, extrasCents: 0 };
+    const current = costs.get(id);
+    if (!current || groupCost(proposed, size) < groupCost(current, size)) costs.set(id, proposed);
+  }
+  if (inventory.status === 'fulfilled') for (const item of inventory.value) {
+    const card = item.venueId && venues.get(item.venueId);
+    if (card && item.maxGuests >= size && item.priceCents > 0 && item.domain === listedStopNeed(card.category)) {
+      offer(card.id, 'listing', item.title, item.priceCents);
+    }
+  }
+  if (tickets.status === 'fulfilled') for (const party of tickets.value) {
+    const card = party.arrivalVenueId && venues.get(party.arrivalVenueId);
+    if (!card || party.lat == null || party.lng == null || party.capacity < size || !withinSearch(card, { lat: party.lat, lng: party.lng }, 75)) continue;
+    const entry = musicEntry(party.accessMode, party.ticketTiers);
+    const price = entry.kind === 'free' ? 0 : entry.fromCents;
+    if (price !== null) offer(card.id, 'ticket', `${party.startsAt.toISOString().slice(0, 10)} UTC · ${party.title} · from`, price);
+  }
+  return costs;
+}
+
+export function discoverConcierge(input: ConciergeInput, userId: string) {
+  return createConciergeDiscovery({ venues: conciergeVenues, places: conciergePlacesSearch,
+    reconcile: conciergeReconcilePlaces, plan: conciergePlanner, menuEvidence: findMenuEvidence, tableBookings: conciergeTableBookings,
+    costs: (cards, size) => conciergeCosts(cards, size, userId),
+    area: conciergePlanArea, travel: conciergeTravelOptions, timeZone: (point) => areaTimeZone(point) })(input);
+}

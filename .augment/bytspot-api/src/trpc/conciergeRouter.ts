@@ -22,7 +22,7 @@ export const conciergeDiscoveryRouter = router({
         reply: 'Concierge discovery is not enabled yet. You can browse places in Discover.',
         cards: [], refinements: [],
       };
-      return discoverConcierge(input);
+      return discoverConcierge(input, ctx.user.userId);
     }),
 
   /** Suggests dish names only. The photo is not stored; the guest confirms a name before any search. */

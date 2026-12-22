@@ -21,23 +21,28 @@ export function discoveryBounds(location: { lat: number; lng: number }, radius: 
 export function conciergePlacesCacheKey(raw: ConciergeSearch): string {
   const search = conciergeSearchSchema.parse(raw);
   const query = createHash('sha256').update(search.query.toLowerCase().trim()).digest('hex');
-  return `gp:concierge:v3:${search.mode}:${search.location.lat}:${search.location.lng}:${search.radius}:${query}:20`;
+  return `gp:concierge:v4:${search.mode}:${search.location.lat}:${search.location.lng}:${search.radius}:${query}:20`;
 }
 
 // Text-only: never request photos, reviews, booking links or editorial content.
 export const CONCIERGE_PLACE_FIELDS = [
   'places.id', 'places.displayName', 'places.formattedAddress', 'places.location',
-  'places.rating', 'places.userRatingCount', 'places.types', 'places.primaryType', 'places.currentOpeningHours', 'places.websiteUri',
+  'places.rating', 'places.userRatingCount', 'places.priceLevel', 'places.priceRange', 'places.types', 'places.primaryType', 'places.currentOpeningHours', 'places.websiteUri',
 ].join(',');
 const rawPlaceSchema = z.object({
   id: z.string().min(1), displayName: z.object({ text: z.string().min(1) }),
   formattedAddress: z.string().optional(),
   websiteUri: z.string().max(2048).optional(),
+  priceLevel: z.string().optional(), priceRange: z.unknown().optional(),
   location: z.object({ latitude: coordinateSchema.shape.lat, longitude: coordinateSchema.shape.lng }),
   rating: z.number().finite().min(0).max(5).optional(), userRatingCount: z.number().int().min(0).optional(),
   types: z.array(z.string()).optional(), primaryType: z.string().optional(),
   currentOpeningHours: z.object({ openNow: z.boolean().optional() }).optional(),
 });
+
+const usd = z.object({ currencyCode: z.literal('USD'), units: z.string().regex(/^\d{1,6}$/), nanos: z.number().int().min(0).max(999999999).default(0) })
+  .transform(m => Number(m.units) * 100 + Math.ceil(m.nanos / 10_000_000));
+const priceRange = z.object({ startPrice: usd, endPrice: usd }).refine(r => r.startPrice <= r.endPrice && r.endPrice <= 10_000_000);
 
 export interface ConciergePlacesDependencies {
   enabled(): boolean;
@@ -66,7 +71,9 @@ export function createConciergePlacesSearch(dependencies: ConciergePlacesDepende
         // let that default manufacture a position for this location-aware path.
         const places = (found.places ?? []).slice(0, 20).flatMap((p) => {
           const parsed = rawPlaceSchema.safeParse(p);
-          return parsed.success ? [mapPlace(parsed.data)] : [];
+          if (!parsed.success) return [];
+          const range = priceRange.safeParse(parsed.data.priceRange);
+          return [{ ...mapPlace(parsed.data), ...(range.success && { usdHighCents: range.data.endPrice }) }];
         });
         if (found.places?.length && !places.length) throw new Error('Invalid Places response');
         return places;

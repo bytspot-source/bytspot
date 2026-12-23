@@ -15,6 +15,7 @@ import {
 import { DISCOVERY_RAILS, listedStopNeed } from './discoveryTaxonomy';
 import { liveCardsForVenues } from '../vendor/inventory';
 import { blockedUserIds } from './safety';
+import { meetsRequiredMembershipTier } from '../lib/membershipTier';
 import { discoverablePartyWhere, filterDiscoverableParties } from './primePathCandidates';
 import { musicEntry } from './partyMusic';
 import { groupCost, type StopCost } from './conciergeBudget';
@@ -239,9 +240,16 @@ async function publicTickets(ids: string[], userId: string, now: Date) {
       shareLinkExpiresAt: true, arrivalVenueId: true, ticketTiers: true, lat: true, lng: true },
     orderBy: { startsAt: 'asc' }, take: 50,
   });
+  const userTier = user?.membershipTier ?? '';
   return filterDiscoverableParties(rows.map(p => ({ ...p, latitude: p.lat, longitude: p.lng })), {
-    userTier: user?.membershipTier ?? '', userCircleIds: new Set(), attachedPartyIds: new Set(), now,
-  });
+    userTier, userCircleIds: new Set(), attachedPartyIds: new Set(), now,
+  }).map(p => ({ ...p, ticketTiers: tiersFor(p.ticketTiers, userTier) }));
+}
+
+/** The ticket tiers this guest can check out. createCheckout refuses one above their membership. */
+function tiersFor(ticketTiers: unknown, userTier: string): unknown[] {
+  if (!Array.isArray(ticketTiers)) return [];
+  return ticketTiers.filter((tier) => !tier?.requiredMembershipTier || meetsRequiredMembershipTier(userTier, tier.requiredMembershipTier));
 }
 
 export async function conciergeCosts(cards: ConciergeCard[], size: number, userId: string): Promise<Map<string, StopCost>> {

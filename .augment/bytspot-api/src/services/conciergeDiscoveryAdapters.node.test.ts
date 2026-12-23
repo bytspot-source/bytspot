@@ -36,7 +36,8 @@ test('budget quotes use sellable linked inventory and eligible public tickets on
   const party = { id: 'party', title: 'Show', capacity: 5, admissionPaused: false, status: 'published', closedAt: null,
     startsAt, endsAt: null, accessMode: 'paid-ticket', requiredMembershipTier: 'green', audienceCircleIds: [],
     templateId: 'concert', locationDisclosure: 'public', shareLinkExpiresAt: null, arrivalVenueId: 'stage',
-    ticketTiers: [{ priceCents: 3100 }, { priceCents: 2500 }], lat: 40, lng: -75 };
+    ticketTiers: [{ priceCents: 3100, requiredMembershipTier: 'green' }, { priceCents: 1000, requiredMembershipTier: 'black' },
+      { priceCents: 2500, requiredMembershipTier: 'green' }], lat: 40, lng: -75 };
   const window = { id: 'menu', domain: 'dining', skuTemplateId: 'dining.table-for-4', title: 'Dinner special', maxGuests: 4,
     priceCents: 1800, weekdays: [0, 1, 2, 3, 4, 5, 6], openMins: 600, closeMins: 1200, quantity: 5,
     slotKind: 'rolling', slotMinutes: 60, leadTimeMins: 60, horizonDays: 7, seller: { id: 'seller' }, media: [],
@@ -60,6 +61,9 @@ test('budget quotes use sellable linked inventory and eligible public tickets on
     const response = await discover({ location: search.location, messages: [{ role: 'user', content: 'Plan dinner and a show for 4 with $300 total' }] });
     assert.deepEqual(response.cards.map(c => c.cost?.unitCents), [1800, 2500]);
     assert.deepEqual(response.cards.map(c => c.cost?.source), ['listing', 'ticket']);
+    users.findUnique = async () => ({ membershipTier: 'black' });
+    const member = await discover({ location: search.location, messages: [{ role: 'user', content: 'Plan dinner and a show for 4 with $300 total' }] });
+    assert.equal(member.cards[1].cost?.unitCents, 1000, 'a black member can buy the black-only tier');
     assert.deepEqual(gate.where.hostUserId, { notIn: ['blocked'] });
     assert.deepEqual(gate.where.audienceCircleIds, { isEmpty: true });
     assert.equal(gate.where.locationDisclosure, 'public');

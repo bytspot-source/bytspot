@@ -117,6 +117,9 @@ services:
       # Flight status for flights on a Plan. Without it, Add flight is unavailable.
       - key: FLIGHTAWARE_API_KEY
         sync: false
+      # Recent fares and partner links for Find a flight. Without it, the button is hidden.
+      - key: TRAVELPAYOUTS_TOKEN
+        sync: false
 
   # ─── Deletion purge: the half of "delete my account" that actually deletes ─
   # A deletion request only sets a 30-day purge date; without this schedule

@@ -47,8 +47,8 @@ function expandThousands(text: string): string {
     .replace(/\b(\d+(?:\.\d+)?)\s?k(?=\s*(?:dollars?|bucks?|usd)\b)/gi, (_, value: string) => whole(value));
 }
 
-const usdBetween = new RegExp(`(\\b${groupLead}\\s+)?(?<![$\\d.,:])(\\d+(?:,\\d{3})*(?:\\.\\d+)?)(\\s*,)?\\s*usd\\s+(\\d+(?:,\\d{3})*(?:\\.\\d+)?)(?!\\d)`
-  + "(\\s*(?:people|guests|friends|adults|of us|days?|nights?|hours?|am|pm|o'clock)\\b|:\\d)?", 'gi');
+const usdBetween = new RegExp(`(\\b${groupLead}\\s+)?(?<![$\\d.,]|\\d:)(\\d+(?:,\\d{3})*(?:\\.\\d+)?)(\\s*,)?\\s*usd\\s+(\\d+(?:,\\d{3})*(?:\\.\\d+)?)(?!\\d)`
+  + "(\\s*(?:people|guests|friends|adults|of us|days?|nights?|weeks?|hours?|hrs?|minutes?|mins?|miles?|mi|km|blocks?|stops?|am|pm|o'clock)\\b|:\\d)?", 'gi');
 
 /** Every spelling of dollars as "$200", so the rules below read one form.
  * "4, USD 200" and "200 USD 4 people" both put USD between two numbers; only one is money.
@@ -116,7 +116,7 @@ export function readBudget(turns: string[], previous?: ChatBudget): { budget?: C
     if (!budget) budget = { amountCents: 0, basis: 'ask', requests: requests.slice(-8), partySize: size, transport: false, stay: false, flights: false };
     if (guests !== undefined) budget.partySize = guests;
     if (amount !== undefined) {
-      if (money.test(text.replace(money, ''))) return { problem: 'Please give one budget at a time, total or per person.' };
+      if (money.test(text.replace(money, '#'))) return { problem: 'Please give one budget at a time, total or per person.' };
       if (delta) {
         const sign = /\b(?:less|reduce|decrease|subtract)\b/i.test(text) ? -1 : 1;
         if (budget.basis === 'each' && !each.test(text) && budget.partySize) {

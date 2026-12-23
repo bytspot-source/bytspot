@@ -978,6 +978,12 @@ function createConciergeSearch(dependencies: ConciergeDependencies) {
       }
       const selected = cards.sort((a, b) => rank(a) - rank(b) || Number(b.menuEvidence.length > 0) - Number(a.menuEvidence.length > 0)
         || distanceMeters(search.location, a) - distanceMeters(search.location, b) || a.id.localeCompare(b.id)).slice(0, 3);
+      // Options that each fit tie on price, so keep the cheapest for a Plan whose other stops cost more.
+      if (budget && (options.stopCount ?? 1) > 1) {
+        const price = (card: ConciergeCard) => card.cost ? groupCost(card.cost, budget.partySize) : Infinity;
+        const cheapest = cards.reduce<ConciergeCard | null>((best, card) => price(card) < (best ? price(best) : Infinity) ? card : best, null);
+        if (cheapest && !selected.includes(cheapest)) selected[selected.length - 1] = cheapest;
+      }
       const wider = widerRadius(search.radius);
       if (selected.length === 0 && wider !== null && !plan.fixedRadius && !plan.action && !failed && !stale) {
         search = { ...search, radius: wider };

@@ -25,7 +25,7 @@ const group = new RegExp(`\\b(?:party of|group of|for|there are|we are|we're)\\s
 const duration = new RegExp(`\\b(${count})[- ]days?\\b`, 'i');
 const bareCount = new RegExp(`^${count}$`, 'i');
 const numberOf = (word: string) => /^\d+$/.test(word) ? Number(word) : numbers.indexOf(word.toLowerCase());
-const money = /(?:\$\s*|\busd\s+)([\d,]+(?:\.\d+)?)(?!\w)|\b([\d,]+(?:\.\d+)?)\s*(?:dollars?|bucks?|usd)\b|\b(?:budget(?: is| of|:)?|spend up to)\s+(\d+(?:\.\d+)?)\b/i;
+const money = /(?:\$\s*|\busd\s+)([\d,]+(?:\.\d+)?)(?!\w)|\b([\d,]+(?:\.\d+)?)\s*(?:dollars?|bucks?|usd(?!\s*\d))\b|\b(?:budget(?: is| of|:)?|spend up to)\s+(\d+(?:\.\d+)?)\b/i;
 const each = /\b(?:each|per (?:person|head|guest)|a (?:head|person)|pp)\b|\/\s*person\b/i;
 const total = /\b(?:total|altogether|combined|all in|for everyone|for (?:all|both) of us|for the group|group budget|everyone)\b/i;
 const free = /\bfree (?:things|activities|events|attractions|places|admission|options|stuff|parks|museums)\b|^free only$/i;
@@ -33,11 +33,25 @@ const travel = /\b(?:trip|getaway|vacation|weekend getaway)\b/i;
 const activity = /\b(?:dinner|lunch|brunch|breakfast|dining|restaurants?|food|coffee|drinks?|cocktails?|bars?|events?|concerts?|shows?|hotels?|museums?|parks?|activities|entertainment)\b/i;
 const scoped = { dining: /\b(?:dinner|lunch|food|dining)\b/i, nightlife: /\b(?:drinks?|bars?)\b/i, coffee: /\bcoffee\b/i, events: /\b(?:events?|concerts?|tickets?)\b/i };
 
-function readAmount(text: string): number | undefined {
-  if (/\$\s*-|\$\s*\d+(?:\.\d+)?[kKmM]\b/.test(text)) return NaN;
-  if (free.test(text)) return 0;
+const paid = /\b(?:dinner|lunch|brunch|breakfast|dining|restaurants?|food|coffee|drinks?|cocktails?|bars?|hotels?)\b/i;
+const change = /\b(?:another|add|extra|subtract|(?:increase|reduce|decrease)(?: (?:my|the) budget)? by)\s+(?:\$|usd\b|[\d,.]+\s*(?:dollars?|bucks?|usd)\b)|(?:(?:\$\s*|\busd\s+)[\d,.]+|\b[\d,.]+\s*(?:dollars?|bucks?|usd))\s+(?:more|less|extra)\b/i;
+
+/** "$2k" and "2k dollars" as whole dollars. A bare "5k" may be a race, so it is left alone. */
+function expandThousands(text: string): string {
+  const whole = (value: string) => String(Math.round(Number(value) * 100_000) / 100);
+  return text
+    .replace(/(\$\s*|\busd\s+|\b(?:budget(?: is| of|:)?|spend up to)\s+)(\d+(?:\.\d+)?)\s?k\b/gi, (_, lead: string, value: string) => lead + whole(value))
+    .replace(/\b(\d+(?:\.\d+)?)\s?k(?=\s*(?:dollars?|bucks?|usd)\b)/gi, (_, value: string) => whole(value));
+}
+
+/** A stated amount always wins. "Free" is a $0 limit only when nothing paid is asked for and no budget is replaced by accident. */
+function readAmount(text: string, current = 0): number | undefined {
+  if (/\$\s*-|\$\s*\d+(?:\.\d+)?m\b/i.test(text)) return NaN;
   const match = money.exec(text);
-  if (!match) return undefined;
+  if (!match) {
+    if (!free.test(text) || paid.test(text)) return undefined;
+    return current > 0 && !/^(?:(?:only|just|find|show me|make it)\s+)*free\b/i.test(text) ? undefined : 0;
+  }
   const value = (match[1] ?? match[2] ?? match[3]).replace(/,$/, '');
   if (!/^(?:\d+|\d{1,3}(?:,\d{3})+)(?:\.\d{1,2})?$/.test(value) || /-\s*$/.test(text.slice(0, match.index))) return NaN;
   return Math.round(Number(value.replaceAll(',', '')) * 100);
@@ -68,9 +82,9 @@ export function readBudget(turns: string[], previous?: ChatBudget): { budget?: C
   const requests: string[] = [];
   let size: number | undefined;
   for (const raw of previous ? turns.slice(-1) : turns) {
-    const text = raw.trim().replace(/[!?]+$/, '');
+    const text = expandThousands(raw.trim().replace(/[!?]+$/, ''));
     if (/^(?:clear|remove|forget)(?: my| the)? budget[.!]?$/i.test(text)) { budget = undefined; requests.length = 0; size = undefined; continue; }
-    const amount = readAmount(text);
+    const amount = readAmount(text, budget?.amountCents);
     const match = group.exec(text);
     const people = match?.[1] ?? match?.[2] ?? (budget && bareCount.test(text) ? text : undefined);
     const guests = /\bboth of us\b/i.test(text) ? 2 : /\b(?:just me|myself|solo|only me)\b/i.test(text) ? 1 : people ? numberOf(people) : undefined;
@@ -81,7 +95,7 @@ export function readBudget(turns: string[], previous?: ChatBudget): { budget?: C
       if (activity.test(text) || travel.test(text)) { requests.length = 0; size = undefined; }
       requests.push(text); size = guests ?? size; continue;
     }
-    const delta = /\b(?:another|add|extra|subtract|(?:increase|reduce|decrease)(?: (?:my|the) budget)? by)\s+\$|\$[\d,.]+\s+(?:more|less|extra)\b/i.test(text);
+    const delta = change.test(text);
     if (!budget) budget = { amountCents: 0, basis: 'ask', requests: requests.slice(-8), partySize: size, transport: false, stay: false, flights: false };
     if (guests !== undefined) budget.partySize = guests;
     if (amount !== undefined) {

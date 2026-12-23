@@ -758,6 +758,42 @@ test('money after planning, exact cents, group adjustments, limits and scoped sp
   assert.equal(fresh.budget, undefined);
 });
 
+test('budget wording: free extras, spoken amounts, and thousands', async () => {
+  const discover = service({ places: planPlaces() });
+  const cents = async (...turns: string[]) => (await discover(plain(...turns))).budget?.amountCents;
+  assert.equal(await cents('Plan dinner and free events for 2 with $100 total'), 10000);
+  assert.equal(await cents('Plan dinner and free events for 2'), undefined, 'a free extra does not make dinner free');
+  assert.equal(await cents('Free things to do'), 0);
+  assert.equal(await cents('Plan dinner for 2 with $200 total', 'and some free events'), 20000);
+  const start = 'Plan dinner for 2 with $200 total';
+  for (const more of ['Add 50 dollars', 'I can spend another 50 bucks', 'add USD 50', 'another $50', '50 dollars more', 'increase my budget by 50 dollars']) {
+    assert.equal(await cents(start, more), 25000, more);
+  }
+  assert.equal(await cents(start, 'reduce my budget by 50 dollars'), 15000);
+  assert.equal(await cents(start, 'increase my budget to 300 dollars'), 30000);
+  for (const two of ['$2k total', '$2K total', '2k dollars total', 'USD 2k total', 'my budget is 2k total']) {
+    assert.equal(await cents(`Plan dinner for 4, ${two}`), 200000, two);
+  }
+  assert.equal(await cents('Plan dinner for 4, $1.5k total'), 150000);
+  assert.equal(await cents('Plan dinner for 4, USD 200 total'), 20000, 'the group size is not the amount');
+  assert.equal(await cents(start, 'add $1k'), 120000);
+  assert.equal(await cents('Plan dinner after the 5k run for 2 with $80 total'), 8000);
+  for (const bad of ['$200k total for 2 people', '$2m total for 2 people']) assert.match((await discover(plain(bad))).reply, /100,000/, bad);
+});
+
+test('the cheapest option survives the shortlist when another stop needs the room', async () => {
+  // Dinner prices with the food allowance come to $50, $55, $60 and $20 for one guest; the show is $170 of $200.
+  const discover = service({ places: async search => ({ source: 'google', places: search.query !== 'restaurant' ? []
+    : [4000, 4400, 4800, 1600].map((usdHighCents, i) => ({ ...place({ primaryType: 'restaurant', placeId: `dinner-${i}`, name: `Dinner ${i}`, lat: 40.001 + i / 1000 }), usdHighCents })) }),
+  venues: async search => search.query === 'restaurant' ? [] : [venue({ id: 'show', name: 'Show', category: 'event', googlePlaceId: null })],
+  costs: async () => new Map([['show', { source: 'ticket' as const, label: 'Show', unitCents: 17000, extrasCents: 0 }]]) });
+  const plan = await discover(plain('Plan dinner and a show for 1 with $200 total'));
+  assert.deepEqual(plan.cards.map(c => c.id), ['gp:dinner-3', 'show']);
+  assert.doesNotMatch(plan.reply, /exceed/);
+  const roomy = await discover(plain('Plan dinner and a show for 1 with $400 total'));
+  assert.equal(roomy.cards[0].id, 'gp:dinner-0', 'with room to spare the nearest still wins');
+});
+
 test('trip budget covers several days; booked flights and excluded transport are not counted', async () => {
   const discover = service({ area: async () => HERE, places: planPlaces() });
   const trip = await discover(plain('Plan a three-day trip to Miami for two people with $1,500.', 'Total'));

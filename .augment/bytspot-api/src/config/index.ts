@@ -140,6 +140,8 @@ const envSchema = z.object({
   TICKETMASTER_API_KEY:   z.string().default(''),
   GOOGLE_PLACES_API_KEY:  z.string().default(''),
   FLIGHTAWARE_API_KEY:    z.string().default(''),
+  TRAVELPAYOUTS_TOKEN:    z.string().default(''),
+  TRAVELPAYOUTS_MARKER: z.string().default('827993'),
   APNS_KEY_ID:            z.string().default(''),
   APNS_TEAM_ID:           z.string().default(''),
   APNS_KEY_PATH:          z.string().default(''),
@@ -283,6 +285,9 @@ export const config = {
   ticketmasterApiKey: env.TICKETMASTER_API_KEY,
   googlePlacesApiKey: env.GOOGLE_PLACES_API_KEY,
   flightAwareApiKey: env.FLIGHTAWARE_API_KEY,
+  travelpayoutsToken: env.TRAVELPAYOUTS_TOKEN.trim(),
+  /** Bytspot's public partner ID, carried in every flight link. */
+  travelpayoutsMarker: env.TRAVELPAYOUTS_MARKER.trim(),
   apnsKeyId: env.APNS_KEY_ID,
   apnsTeamId: env.APNS_TEAM_ID,
   apnsKeyPath: env.APNS_KEY_PATH,
@@ -331,6 +336,7 @@ export function printConfigDiagnostics(): void {
   check(config.ticketmasterApiKey, 'Ticketmaster', 'events feed will be empty');
   check(config.googlePlacesApiKey, 'Google Places', 'venue photos unavailable');
   check(config.flightAwareApiKey, 'FlightAware', 'flight status and delays unavailable');
+  check(config.travelpayoutsToken, 'Travelpayouts', 'Find a flight is unavailable');
   check(config.mobilityAggregatorMode === 'live' && config.mobilityAggregatorBaseUrl && config.mobilityAggregatorApiKey ? 'ok' : '', 'Mobility aggregator', 'premium rides will use Uber/Lyft handoff only');
   check(config.adminPassword, 'Admin password', 'invite gating disabled — all signups allowed');
   check(config.adminUserIds, 'Admin allowlist', 'no one can reach admin surfaces');

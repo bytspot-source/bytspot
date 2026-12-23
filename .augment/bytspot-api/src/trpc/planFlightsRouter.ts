@@ -6,6 +6,7 @@ import { airport, findFlight, flightAwareConfigured, localDate } from '../servic
 import {
   arrivalAt, arrivalDelayMins, departureAt, departureConflict, departureDelayMins, landingConflict, leaveBy, nextCheckAt, type Point,
 } from '../services/planFlights';
+import { flightSearchConfigured } from '../services/flightSearch';
 import { protectedProcedure, rateLimitMiddleware, router } from './trpc';
 
 const MAX_FLIGHTS_PER_PERSON = 6;
@@ -139,6 +140,8 @@ export const planFlightsRouter = router({
       });
       return {
         tracking: flightAwareConfigured(),
+        /** Whether the app may offer Find a flight. */
+        search: flightSearchConfigured(),
         flights: flights.map((flight) => flightView(flight, plan, ctx.user.userId, flight.user.name?.trim().split(/\s+/)[0] ?? 'Someone')),
         today: localDate(new Date(), null),
       };

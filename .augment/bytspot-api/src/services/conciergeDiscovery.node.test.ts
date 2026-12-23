@@ -797,6 +797,11 @@ test('a budget reads the same however the dollars are written', () => {
     ['Plan dinner for 2 total, # 7:30', 20000, 'total', 2], ['# total for 4 people, dinner', 20000, 'total', 4],
     ['Plan a trip to Miami # 3 days for 2 people total', 20000, 'total', 2], ['Dinner for 4, #, everyone', 20000, 'total', 4],
     ['# for dinner', 20000, 'ask', undefined],
+    ['Plan dinner, we are 4 # total', 20000, 'total', 4], ["Plan dinner, we're 4 # total", 20000, 'total', 4],
+    ['Plan dinner, there are 4 # total', 20000, 'total', 4], ['Plan dinner, group of 4 # total', 20000, 'total', 4],
+    ['Plan dinner for 2 at 7:30, # each', 20000, 'each', 2], ['Plan dinner for 2 at 7:30 # each', 20000, 'each', 2],
+    ['Plan dinner for # 4 total', 20000, 'total', undefined],
+    ['Plan dinner 4 # total', 20000, 'total', undefined], ['Plan dinner # 4 total', 20000, 'total', undefined],
     ['party of 6 # per person dinner', 20000, 'each', 6], ['I have #', 20000, 'ask', undefined],
   ];
   for (const [phrase, amountCents, basis, partySize] of phrases) {
@@ -804,6 +809,12 @@ test('a budget reads the same however the dollars are written', () => {
       const { budget } = readBudget([phrase.replace('#', amount)]);
       assert.deepEqual([budget?.amountCents, budget?.basis, budget?.partySize], [amountCents, basis, partySize], phrase.replace('#', amount));
       assert.equal(budget?.scope, readBudget([phrase.replace('#', '$200')]).budget?.scope, phrase.replace('#', amount));
+    }
+  }
+  for (const amount of ['$10', 'USD 10', '10 USD', '10 dollars']) {
+    assert.equal(readBudget([`Plan coffee for 20 ${amount} each`]).budget?.amountCents, 1000, amount);
+    for (const lead of ['for 2 at 7:30,', 'for 2 at 7:30', 'on December 30, for 2,', 'near 30303, for 2,', 'at 30 Main Street, for 2,']) {
+      assert.equal(readBudget([`Plan dinner ${lead} ${amount} each`]).budget?.amountCents, 1000, `${lead} ${amount}`);
     }
   }
   for (const amount of ['$1,500', 'USD 1,500', '1,500 USD', '1500 dollars', '$1.5k', 'USD 1.5k', '1.5k USD']) {

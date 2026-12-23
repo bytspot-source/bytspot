@@ -21,7 +21,8 @@ export function groupCost(cost: StopCost, size = 1) {
 
 const numbers = 'zero one two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen sixteen seventeen eighteen nineteen twenty'.split(' ');
 const count = `(?:\\d+|${numbers.join('|')})`;
-const group = new RegExp(`\\b(?:party of|group of|for|there are|we are|we're)\\s+(${count})\\b(?!\\s*(?:am|pm|:|days?|nights?|hours?|minutes?|miles?|dollars?|bucks?|o'clock))|\\b(${count})\\s+(?:of us|people|guests|friends|adults)\\b`, 'i');
+const groupLead = "(?:party of|group of|for|there are|we are|we're)";
+const group = new RegExp(`\\b${groupLead}\\s+(${count})\\b(?!\\s*(?:am|pm|:|days?|nights?|hours?|minutes?|miles?|dollars?|bucks?|o'clock))|\\b(${count})\\s+(?:of us|people|guests|friends|adults)\\b`, 'i');
 const duration = new RegExp(`\\b(${count})[- ]days?\\b`, 'i');
 const bareCount = new RegExp(`^${count}$`, 'i');
 const numberOf = (word: string) => /^\d+$/.test(word) ? Number(word) : numbers.indexOf(word.toLowerCase());
@@ -46,13 +47,16 @@ function expandThousands(text: string): string {
     .replace(/\b(\d+(?:\.\d+)?)\s?k(?=\s*(?:dollars?|bucks?|usd)\b)/gi, (_, value: string) => whole(value));
 }
 
-const usdBetween = /(\b(?:for|party of|group of)\s+)?(?<![$\d.,])(\d+(?:,\d{3})*(?:\.\d+)?)(\s*,)?\s*usd\s+(\d+(?:,\d{3})*(?:\.\d+)?)(?![\d])(\s*(?:people|guests|friends|adults|of us|days?|nights?|hours?|am|pm|o'clock)\b|:\d)?/gi;
+const usdBetween = new RegExp(`(\\b${groupLead}\\s+)?(?<![$\\d.,:])(\\d+(?:,\\d{3})*(?:\\.\\d+)?)(\\s*,)?\\s*usd\\s+(\\d+(?:,\\d{3})*(?:\\.\\d+)?)(?!\\d)`
+  + "(\\s*(?:people|guests|friends|adults|of us|days?|nights?|hours?|am|pm|o'clock)\\b|:\\d)?", 'gi');
 
 /** Every spelling of dollars as "$200", so the rules below read one form.
- * "4, USD 200" and "200 USD 4 people" both put USD between two numbers; only one is money. */
+ * "4, USD 200" and "200 USD 4 people" both put USD between two numbers; only one is money.
+ * A unit, comma, clock time or group word (at most 20 people) decides; otherwise the larger number is the money. */
 function markDollars(text: string): string {
+  const size = (value: string) => Number(value.replaceAll(',', ''));
   return text.replace(/(\$\s*\d[\d,]*(?:\.\d+)?)\s*usd\b/gi, '$1').replace(usdBetween, (_, lead = '', first: string, comma: string | undefined, second: string, unit = '') =>
-    !unit && (comma || lead) ? `${lead}${first}, $${second}` : `${lead}$${first} ${second}${unit}`)
+    !unit && (comma || lead && size(first) <= 20 || size(second) > size(first)) ? `${lead}${first}, $${second}` : `${lead}$${first} ${second}${unit}`)
     .replace(/\busd\s+(?=\d)/gi, '$')
     .replace(/(?:\$\s*)?\b(\d[\d,]*(?:\.\d+)?)\s*(?:dollars?|bucks?|usd)\b/gi, (_, value: string) => `$${value}`);
 }

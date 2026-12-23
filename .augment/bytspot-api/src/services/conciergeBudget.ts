@@ -25,7 +25,7 @@ const group = new RegExp(`\\b(?:party of|group of|for|there are|we are|we're)\\s
 const duration = new RegExp(`\\b(${count})[- ]days?\\b`, 'i');
 const bareCount = new RegExp(`^${count}$`, 'i');
 const numberOf = (word: string) => /^\d+$/.test(word) ? Number(word) : numbers.indexOf(word.toLowerCase());
-const money = /(?:\$\s*|\busd\s+)([\d,]+(?:\.\d+)?)(?!\w)|\b([\d,]+(?:\.\d+)?)\s*(?:dollars?|bucks?|usd(?!\s*\d[\d,.]*(?!\S)(?!\s*(?:people|guests|friends|adults|of us|days?|nights?))))\b|\b(?:budget(?: is| of|:)?|spend up to)\s+(\d+(?:\.\d+)?)\b/i;
+const money = /\$\s*([\d,]+(?:\.\d+)?)(?!\w)|\b(?:budget(?: is| of|:)?|spend up to)\s+(\d+(?:\.\d+)?)\b/i;
 const each = /\b(?:each|per (?:person|head|guest)|a (?:head|person)|pp)\b|\/\s*person\b/i;
 const total = /\b(?:total|altogether|combined|all in|for everyone|for (?:all|both) of us|for the group|group budget|everyone)\b/i;
 const free = /\bfree (?:things|activities|events|attractions|places|admission|options|stuff|parks|museums)\b|^free only$/i;
@@ -34,9 +34,9 @@ const activity = /\b(?:dinner|lunch|brunch|breakfast|dining|restaurants?|food|co
 const scoped = { dining: /\b(?:dinner|lunch|food|dining)\b/i, nightlife: /\b(?:drinks?|bars?)\b/i, coffee: /\bcoffee\b/i, events: /\b(?:events?|concerts?|tickets?)\b/i };
 
 /** A new search, which drops the earlier budget. */
-const fresh = /^(?:find|search for|show me|plan a new|new plan)\b/i;
+const fresh = /^(?:(?:just|only|please|now|ok(?:ay)?|can you|could you)[,\s]+)*(?:find|search for|show me|plan a new|new plan)\b/i;
 const paid = /\b(?:dinner|lunch|brunch|breakfast|dining|restaurants?|food|coffee|drinks?|cocktails?|bars?|hotels?)\b/i;
-const change = /\b(?:another|add|extra|subtract|(?:increase|reduce|decrease)(?: (?:my|the) budget)? by)\s+(?:\$|usd\b|[\d,.]+\s*(?:dollars?|bucks?|usd)\b)|(?:(?:\$\s*|\busd\s+)[\d,.]+|\b[\d,.]+\s*(?:dollars?|bucks?|usd))\s+(?:more|less|extra)\b/i;
+const change = /\b(?:another|add|extra|subtract|(?:increase|reduce|decrease)(?: (?:my|the) budget)? by)\s+\$|\$\s*[\d,.]+\s+(?:more|less|extra)\b/i;
 
 /** "$2k" and "2k dollars" as whole dollars. A bare "5k" may be a race, so it is left alone. */
 function expandThousands(text: string): string {
@@ -46,15 +46,26 @@ function expandThousands(text: string): string {
     .replace(/\b(\d+(?:\.\d+)?)\s?k(?=\s*(?:dollars?|bucks?|usd)\b)/gi, (_, value: string) => whole(value));
 }
 
+const usdBetween = /(\b(?:for|party of|group of)\s+)?(?<![$\d.,])(\d+(?:,\d{3})*(?:\.\d+)?)(\s*,)?\s*usd\s+(\d+(?:,\d{3})*(?:\.\d+)?)(?![\d])(\s*(?:people|guests|friends|adults|of us|days?|nights?|hours?|am|pm|o'clock)\b|:\d)?/gi;
+
+/** Every spelling of dollars as "$200", so the rules below read one form.
+ * "4, USD 200" and "200 USD 4 people" both put USD between two numbers; only one is money. */
+function markDollars(text: string): string {
+  return text.replace(/(\$\s*\d[\d,]*(?:\.\d+)?)\s*usd\b/gi, '$1').replace(usdBetween, (_, lead = '', first: string, comma: string | undefined, second: string, unit = '') =>
+    !unit && (comma || lead) ? `${lead}${first}, $${second}` : `${lead}$${first} ${second}${unit}`)
+    .replace(/\busd\s+(?=\d)/gi, '$')
+    .replace(/(?:\$\s*)?\b(\d[\d,]*(?:\.\d+)?)\s*(?:dollars?|bucks?|usd)\b/gi, (_, value: string) => `$${value}`);
+}
+
 /** A stated amount always wins. "Free" is a $0 limit only when nothing paid is asked for and no budget is replaced by accident. */
 function readAmount(text: string, current = 0): number | undefined {
   if (/\$\s*-|\$\s*\d+(?:\.\d+)?m\b/i.test(text)) return NaN;
   const match = money.exec(text);
   if (!match) {
     if (!free.test(text) || paid.test(text)) return undefined;
-    return current > 0 && !fresh.test(text) && !/^(?:(?:only|just|make it)\s+)*free\b/i.test(text) ? undefined : 0;
+    return current > 0 && !fresh.test(text) && /\b(?:and|also|plus|with|add|include|including|some)\b.*\bfree\b/i.test(text) ? undefined : 0;
   }
-  const value = (match[1] ?? match[2] ?? match[3]).replace(/,$/, '');
+  const value = (match[1] ?? match[2]).replace(/,$/, '');
   if (!/^(?:\d+|\d{1,3}(?:,\d{3})+)(?:\.\d{1,2})?$/.test(value) || /-\s*$/.test(text.slice(0, match.index))) return NaN;
   return Math.round(Number(value.replaceAll(',', '')) * 100);
 }
@@ -84,7 +95,7 @@ export function readBudget(turns: string[], previous?: ChatBudget): { budget?: C
   const requests: string[] = [];
   let size: number | undefined;
   for (const raw of previous ? turns.slice(-1) : turns) {
-    const text = expandThousands(raw.trim().replace(/[!?]+$/, ''));
+    const text = markDollars(expandThousands(raw.trim().replace(/[!?]+$/, '')));
     if (/^(?:clear|remove|forget)(?: my| the)? budget[.!]?$/i.test(text)) { budget = undefined; requests.length = 0; size = undefined; continue; }
     const amount = readAmount(text, budget?.amountCents);
     const match = group.exec(text);

@@ -6,6 +6,7 @@ import {
   conciergeDiscoverInput, conciergeDiscoverOutput, conciergeSearchSchema, createConciergeDiscovery,
   CONCIERGE_MAX_RADIUS, CONCIERGE_WIDEN_STEPS, CONCIERGE_WHERE_REPLY, conciergeActionRequest, distanceRequest, milesLabel, launchMarketPlanPoint, normalizeConciergeStarter, planArea, planConcierge, proposedPlanNeeds, withDeadline, withinSearch, type ConciergeDependencies, type ConciergeInput, type Coordinate,
 } from './conciergeDiscovery';
+import { readBudget } from './conciergeBudget';
 import { LAUNCH_MARKET } from '../bytt-si/suggestions/area';
 import { DISCOVERY_ALIASES, DISCOVERY_RAILS, discoveryRail } from './discoveryTaxonomy';
 import type { RecommendPlace, RecommendVenue } from './recommendations';
@@ -778,13 +779,36 @@ test('budget wording: free extras, spoken amounts, and thousands', async () => {
   for (const usd of ['Plan dinner, 200 USD 4 people total', 'Plan dinner for 4 USD 200 total', 'Plan dinner for 2 total, 200 USD 7pm', 'Plan dinner for 2, 200 USD total']) {
     assert.equal(await cents(usd), 20000, usd);
   }
-  for (const fresh of ['Search for free events', 'Find free events', 'Show me free things to do', 'Free events only']) {
+  for (const fresh of ['Search for free events', 'Find free events', 'Show me free things to do', 'Free events only', 'Just show me free events', 'Only free events please', 'Can you find some free events']) {
     assert.equal(await cents('Plan dinner for 2 with $200 total', fresh), 0, fresh);
   }
   assert.equal(await cents('Plan dinner for 4, USD 200 total'), 20000, 'the group size is not the amount');
   assert.equal(await cents(start, 'add $1k'), 120000);
   assert.equal(await cents('Plan dinner after the 5k run for 2 with $80 total'), 8000);
   for (const bad of ['$200k total for 2 people', '$2m total for 2 people']) assert.match((await discover(plain(bad))).reply, /100,000/, bad);
+});
+
+test('a budget reads the same however the dollars are written', () => {
+  const phrases: Array<[string, number, 'total' | 'each' | 'ask', number | undefined]> = [
+    ['Plan dinner for 4 # total', 20000, 'total', 4], ['Plan dinner for 4, # total', 20000, 'total', 4],
+    ['Plan dinner for 4 #/person', 20000, 'each', 4], ['Plan dinner for 4 # each', 20000, 'each', 4],
+    ['Plan dinner for 4 #', 20000, 'ask', 4], ['Plan dinner, # 4 people total', 20000, 'total', 4],
+    ['Plan dinner for 2 with # total at 7pm', 20000, 'total', 2], ['Plan dinner for 2 total, # 7pm', 20000, 'total', 2],
+    ['Plan dinner for 2 total, # 7:30', 20000, 'total', 2], ['# total for 4 people, dinner', 20000, 'total', 4],
+    ['Plan a trip to Miami # 3 days for 2 people total', 20000, 'total', 2], ['Dinner for 4, #, everyone', 20000, 'total', 4],
+    ['# for dinner', 20000, 'ask', undefined],
+    ['party of 6 # per person dinner', 20000, 'each', 6], ['I have #', 20000, 'ask', undefined],
+  ];
+  for (const [phrase, amountCents, basis, partySize] of phrases) {
+    for (const amount of ['$200', '$200.00', 'USD 200', '200 USD', '200 usd', '200 dollars', '200 bucks', '$200 USD', '$0.2k']) {
+      const { budget } = readBudget([phrase.replace('#', amount)]);
+      assert.deepEqual([budget?.amountCents, budget?.basis, budget?.partySize], [amountCents, basis, partySize], phrase.replace('#', amount));
+      assert.equal(budget?.scope, readBudget([phrase.replace('#', '$200')]).budget?.scope, phrase.replace('#', amount));
+    }
+  }
+  for (const amount of ['$1,500', 'USD 1,500', '1,500 USD', '1500 dollars', '$1.5k', 'USD 1.5k', '1.5k USD']) {
+    assert.equal(readBudget([`Plan dinner for 4 ${amount} total`]).budget?.amountCents, 150000, amount);
+  }
 });
 
 test('the cheapest option survives the shortlist when another stop needs the room', async () => {

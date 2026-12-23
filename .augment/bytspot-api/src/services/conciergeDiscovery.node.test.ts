@@ -775,6 +775,12 @@ test('budget wording: free extras, spoken amounts, and thousands', async () => {
     assert.equal(await cents(`Plan dinner for 4, ${two}`), 200000, two);
   }
   assert.equal(await cents('Plan dinner for 4, $1.5k total'), 150000);
+  for (const usd of ['Plan dinner, 200 USD 4 people total', 'Plan dinner for 4 USD 200 total', 'Plan dinner for 2 total, 200 USD 7pm', 'Plan dinner for 2, 200 USD total']) {
+    assert.equal(await cents(usd), 20000, usd);
+  }
+  for (const fresh of ['Search for free events', 'Find free events', 'Show me free things to do', 'Free events only']) {
+    assert.equal(await cents('Plan dinner for 2 with $200 total', fresh), 0, fresh);
+  }
   assert.equal(await cents('Plan dinner for 4, USD 200 total'), 20000, 'the group size is not the amount');
   assert.equal(await cents(start, 'add $1k'), 120000);
   assert.equal(await cents('Plan dinner after the 5k run for 2 with $80 total'), 8000);

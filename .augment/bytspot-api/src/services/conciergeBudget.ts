@@ -25,7 +25,7 @@ const group = new RegExp(`\\b(?:party of|group of|for|there are|we are|we're)\\s
 const duration = new RegExp(`\\b(${count})[- ]days?\\b`, 'i');
 const bareCount = new RegExp(`^${count}$`, 'i');
 const numberOf = (word: string) => /^\d+$/.test(word) ? Number(word) : numbers.indexOf(word.toLowerCase());
-const money = /(?:\$\s*|\busd\s+)([\d,]+(?:\.\d+)?)(?!\w)|\b([\d,]+(?:\.\d+)?)\s*(?:dollars?|bucks?|usd(?!\s*\d))\b|\b(?:budget(?: is| of|:)?|spend up to)\s+(\d+(?:\.\d+)?)\b/i;
+const money = /(?:\$\s*|\busd\s+)([\d,]+(?:\.\d+)?)(?!\w)|\b([\d,]+(?:\.\d+)?)\s*(?:dollars?|bucks?|usd(?!\s*\d[\d,.]*(?!\S)(?!\s*(?:people|guests|friends|adults|of us|days?|nights?))))\b|\b(?:budget(?: is| of|:)?|spend up to)\s+(\d+(?:\.\d+)?)\b/i;
 const each = /\b(?:each|per (?:person|head|guest)|a (?:head|person)|pp)\b|\/\s*person\b/i;
 const total = /\b(?:total|altogether|combined|all in|for everyone|for (?:all|both) of us|for the group|group budget|everyone)\b/i;
 const free = /\bfree (?:things|activities|events|attractions|places|admission|options|stuff|parks|museums)\b|^free only$/i;
@@ -33,6 +33,8 @@ const travel = /\b(?:trip|getaway|vacation|weekend getaway)\b/i;
 const activity = /\b(?:dinner|lunch|brunch|breakfast|dining|restaurants?|food|coffee|drinks?|cocktails?|bars?|events?|concerts?|shows?|hotels?|museums?|parks?|activities|entertainment)\b/i;
 const scoped = { dining: /\b(?:dinner|lunch|food|dining)\b/i, nightlife: /\b(?:drinks?|bars?)\b/i, coffee: /\bcoffee\b/i, events: /\b(?:events?|concerts?|tickets?)\b/i };
 
+/** A new search, which drops the earlier budget. */
+const fresh = /^(?:find|search for|show me|plan a new|new plan)\b/i;
 const paid = /\b(?:dinner|lunch|brunch|breakfast|dining|restaurants?|food|coffee|drinks?|cocktails?|bars?|hotels?)\b/i;
 const change = /\b(?:another|add|extra|subtract|(?:increase|reduce|decrease)(?: (?:my|the) budget)? by)\s+(?:\$|usd\b|[\d,.]+\s*(?:dollars?|bucks?|usd)\b)|(?:(?:\$\s*|\busd\s+)[\d,.]+|\b[\d,.]+\s*(?:dollars?|bucks?|usd))\s+(?:more|less|extra)\b/i;
 
@@ -50,7 +52,7 @@ function readAmount(text: string, current = 0): number | undefined {
   const match = money.exec(text);
   if (!match) {
     if (!free.test(text) || paid.test(text)) return undefined;
-    return current > 0 && !/^(?:(?:only|just|find|show me|make it)\s+)*free\b/i.test(text) ? undefined : 0;
+    return current > 0 && !fresh.test(text) && !/^(?:(?:only|just|make it)\s+)*free\b/i.test(text) ? undefined : 0;
   }
   const value = (match[1] ?? match[2] ?? match[3]).replace(/,$/, '');
   if (!/^(?:\d+|\d{1,3}(?:,\d{3})+)(?:\.\d{1,2})?$/.test(value) || /-\s*$/.test(text.slice(0, match.index))) return NaN;
@@ -88,7 +90,7 @@ export function readBudget(turns: string[], previous?: ChatBudget): { budget?: C
     const match = group.exec(text);
     const people = match?.[1] ?? match?.[2] ?? (budget && bareCount.test(text) ? text : undefined);
     const guests = /\bboth of us\b/i.test(text) ? 2 : /\b(?:just me|myself|solo|only me)\b/i.test(text) ? 1 : people ? numberOf(people) : undefined;
-    if (budget && /^(?:find|search for|show me|plan a new|new plan)\b/i.test(text) && budget.requests.some(r => activity.test(r)) && !/cheaper|alternative/i.test(text)) {
+    if (budget && fresh.test(text) && budget.requests.some(r => activity.test(r)) && !/cheaper|alternative/i.test(text)) {
       budget = undefined; requests.length = 0; size = undefined;
     }
     if (!budget && amount === undefined) {

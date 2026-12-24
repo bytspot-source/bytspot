@@ -2624,3 +2624,77 @@ model ShareLinkView {
   @@index([viewedAt])
   @@map("share_link_views")
 }
+
+/// A culture guests can filter Taste of home by. Managed in Admin.
+model FoodCulture {
+  id        String   @id @default(cuid())
+  name      String   @unique
+  active    Boolean  @default(true)
+  createdAt DateTime @default(now()) @map("created_at")
+
+  listings FoodListing[]
+
+  @@map("food_cultures")
+}
+
+/// A cultural food seller guests call to order from. The Bytspot team lists
+/// them; the seller has no account. Bytspot takes no payment.
+model FoodListing {
+  id              String    @id @default(cuid())
+  name            String
+  cultureId       String    @map("culture_id")
+  /// "home" (a home kitchen, shelf-stable food only) or "licensed".
+  kind            String
+  /// [{ name, priceCents | null }], a starting price for each food.
+  items           Json
+  /// ISO weekday numbers orders are taken for.
+  orderDays       Int[]     @map("order_days")
+  noticeHours     Int       @default(0) @map("notice_hours")
+  /// A neighborhood. Never a street address.
+  area            String
+  /// Sent to a guest only by food.callToOrder.
+  phone           String
+  permitNumber    String?   @map("permit_number")
+  state           String    @default("draft")
+  /// When an admin checked the permit, or that every food keeps without refrigeration.
+  checkedAt       DateTime? @map("checked_at")
+  checkedByUserId String?   @map("checked_by_user_id")
+  /// When the seller last confirmed the listing is right. It hides when this gets old.
+  confirmedAt     DateTime? @map("confirmed_at")
+  createdAt       DateTime  @default(now()) @map("created_at")
+  updatedAt       DateTime  @updatedAt @map("updated_at")
+
+  culture FoodCulture   @relation(fields: [cultureId], references: [id], onDelete: Restrict)
+  photo   FoodPhoto?
+  taps    FoodCallTap[]
+
+  @@index([state, confirmedAt])
+  @@map("food_listings")
+}
+
+model FoodPhoto {
+  id         String   @id @default(cuid())
+  listingId  String   @unique @map("listing_id")
+  mimeType   String   @map("mime_type")
+  bytes      Bytes?
+  byteSize   Int      @map("byte_size")
+  storageKey String?  @unique @map("storage_key")
+  createdAt  DateTime @default(now()) @map("created_at")
+
+  listing FoodListing @relation(fields: [listingId], references: [id], onDelete: Cascade)
+
+  @@map("food_photos")
+}
+
+/// One tap on Call to order. Nothing about the guest is kept.
+model FoodCallTap {
+  id        String   @id @default(cuid())
+  listingId String   @map("listing_id")
+  surface   String
+  tappedAt  DateTime @default(now()) @map("tapped_at")
+
+  listing FoodListing @relation(fields: [listingId], references: [id], onDelete: Cascade)
+
+  @@index([listingId, tappedAt])
+  @@map("food_call_taps")
+}

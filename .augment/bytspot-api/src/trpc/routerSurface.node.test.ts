@@ -52,6 +52,8 @@ const PUBLIC_MUTATIONS = new Set([
   'inventory.openPatch',
   // A count of taps on a Home block; a guest browses Home before signing in. Block only, nothing about the person.
   'home.tap',
+  // The number behind Call to order; a visitor may have no account. Counted, with nothing about the person.
+  'food.callToOrder',
   // Guarded by the cron secret rather than a session; see routes/cron.ts.
   'cron.crowdAlerts', 'cron.crowdSim',
 ]);

@@ -32,6 +32,6 @@ test('counts list every block, zero when untapped', async () => {
   const counts = await homeTapCounts(new Date('2026-11-23'), new Date('2026-11-30'));
   assert.equal(counts.start_here, 7);
   assert.equal(counts.near_you_now, 0);
-  assert.equal(Object.keys(counts).length, 10);
+  assert.equal(Object.keys(counts).length, 11);
   assert.equal('retired_block' in counts, false);
 });

@@ -41,6 +41,22 @@ test('the live search link carries the trip, the travelers and the partner ID', 
   assert.doesNotMatch(url.href, /test-key/);
 });
 
+test('clicks are labelled by where the search started, and older apps stay under Plan', async () => {
+  const trip = { from: 'ATL', to: 'MIA', departOn: later(20), travelers: 1 };
+  const marker = async (surface?: 'plan' | 'discover' | 'home') => new URL((await caller.flightSearch.trip({ ...trip, ...(surface && { surface }) })).url).searchParams.get('marker');
+  assert.equal(await marker(), '827993.plan');
+  assert.equal(await marker('discover'), '827993.discover');
+  assert.equal(await marker('home'), '827993.home');
+  await assert.rejects(() => caller.flightSearch.trip({ ...trip, surface: 'x.y' as never }), { code: 'BAD_REQUEST' });
+});
+
+test('a guest can tell whether search is on, without a call to Travelpayouts', async () => {
+  assert.deepEqual(await guest.flightSearch.status(), { search: true });
+  settings.travelpayoutsToken = '';
+  assert.deepEqual(await guest.flightSearch.status(), { search: false });
+  assert.equal(calls.length, 0);
+});
+
 test('a trip is refused for the same place, past, far-off, reversed or impossible dates', () => {
   const now = new Date('2026-12-23T03:00:00Z');
   const trip = { from: 'ATL', to: 'MIA', departOn: '2027-01-15', returnOn: '2027-01-18', travelers: 2 };
@@ -90,13 +106,13 @@ test('places keep cities and airports once each, and drop anything malformed', a
   answer = () => json([
     { type: 'city', code: 'ATL', name: 'Atlanta', country_name: 'United States', coordinates: { lat: 33.7, lon: -84.4 } },
     { type: 'airport', code: 'ATL', name: 'Hartsfield-Jackson', country_name: 'United States' },
-    { type: 'airport', code: 'PDK', name: 'DeKalb Peachtree Airport' },
+    { type: 'airport', code: 'PDK', name: 'DeKalb Peachtree Airport', city_name: 'Atlanta' },
     { type: 'country', code: 'US', name: 'United States' }, { type: 'city', code: 'bad!', name: 'X' }, { type: 'city', code: 'AAA', name: ' ' },
   ]);
   const { places } = await caller.flightSearch.places({ term: ' Atlanta ' });
   assert.deepEqual(places, [
-    { code: 'ATL', kind: 'city', name: 'Atlanta', country: 'United States', lat: 33.7, lng: -84.4 },
-    { code: 'PDK', kind: 'airport', name: 'DeKalb Peachtree Airport', country: null, lat: null, lng: null },
+    { code: 'ATL', kind: 'city', name: 'Atlanta', city: null, country: 'United States', lat: 33.7, lng: -84.4 },
+    { code: 'PDK', kind: 'airport', name: 'DeKalb Peachtree Airport', city: 'Atlanta', country: null, lat: null, lng: null },
   ]);
   assert.equal(calls[0].url.searchParams.get('term'), 'atlanta');
   assert.deepEqual(calls[0].url.searchParams.getAll('types[]'), ['city', 'airport']);

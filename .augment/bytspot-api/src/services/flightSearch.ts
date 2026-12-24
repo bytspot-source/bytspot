@@ -42,6 +42,8 @@ export interface FlightPlace {
   code: string;
   kind: 'city' | 'airport';
   name: string;
+  /** The city an airport serves. Null for a city itself. */
+  city: string | null;
   country: string | null;
   lat: number | null;
   lng: number | null;
@@ -50,18 +52,19 @@ export interface FlightPlace {
 /** Cities and airports matching what the member typed. A city code covers all of its airports. */
 export async function flightPlaces(term: string): Promise<FlightPlace[]> {
   const query = term.trim().toLowerCase();
-  return cached(`flights:places:v1:${query}`, 7 * 24 * 60 * 60, async () => {
+  return cached(`flights:places:v2:${query}`, 7 * 24 * 60 * 60, async () => {
     const params = new URLSearchParams([['term', query], ['locale', 'en'], ['types[]', 'city'], ['types[]', 'airport']]);
     const raw = await get(`${PLACES_URL}?${params}`);
     const places: FlightPlace[] = [];
     for (const row of Array.isArray(raw) ? raw as Record<string, unknown>[] : []) {
-      const { type, code, name, country_name: country } = row;
+      const { type, code, name, city_name: city, country_name: country } = row;
       if ((type !== 'city' && type !== 'airport') || typeof code !== 'string' || !/^[A-Z]{3}$/.test(code)) continue;
       // Atlanta and its main airport share a code, and search the same flights.
       if (typeof name !== 'string' || !name.trim() || places.some((place) => place.code === code)) continue;
       const at = row.coordinates as { lat?: unknown; lon?: unknown } | null | undefined;
       places.push({
-        code, kind: type, name: name.trim(), country: typeof country === 'string' ? country : null,
+        code, kind: type, name: name.trim(), city: type === 'airport' && typeof city === 'string' && city.trim() ? city.trim() : null,
+        country: typeof country === 'string' ? country : null,
         lat: typeof at?.lat === 'number' ? at.lat : null, lng: typeof at?.lon === 'number' ? at.lon : null,
       });
       if (places.length === 8) break;
@@ -69,6 +72,10 @@ export async function flightPlaces(term: string): Promise<FlightPlace[]> {
     return places;
   });
 }
+
+/** Where in the app a search started. Travelpayouts reports clicks and bookings by it. */
+export const FLIGHT_SURFACES = ['plan', 'discover', 'home'] as const;
+export type FlightSurface = (typeof FLIGHT_SURFACES)[number];
 
 export interface FlightTrip {
   from: string;
@@ -97,11 +104,11 @@ export function tripProblem(trip: FlightTrip, now: Date): string | null {
 }
 
 /** Aviasales' results page for the trip, as a partner link: ATL1501MIA18012 is ATL to MIA, 15 to 18 January, two adults. */
-export function tripUrl(trip: FlightTrip): string {
+export function tripUrl(trip: FlightTrip, surface: FlightSurface = 'plan'): string {
   const ddmm = (day: string) => day.slice(8, 10) + day.slice(5, 7);
   const search = `${trip.from}${ddmm(trip.departOn)}${trip.to}${trip.returnOn ? ddmm(trip.returnOn) : ''}${trip.travelers}`;
   const params = new URLSearchParams({
-    marker: `${config.travelpayoutsMarker}.plan`, p: AVIASALES_PROGRAM, u: `https://www.aviasales.com/search/${search}`,
+    marker: `${config.travelpayoutsMarker}.${surface}`, p: AVIASALES_PROGRAM, u: `https://www.aviasales.com/search/${search}`,
   });
   return `https://tp.media/r?${params}`;
 }

@@ -64,16 +64,16 @@ export async function payInviterOf(memberId: string): Promise<void> {
   }
 }
 
-/** Credits a Plan's creator with a brand-new member who joined from its link, unless someone else already was. */
-export async function creditPlanInvite(memberId: string, creatorId: string, now = new Date()): Promise<void> {
-  if (memberId === creatorId) return;
-  try {
-    const credited = await db.user.updateMany({
-      where: { id: memberId, createdAt: { gte: new Date(now.getTime() - PLAN_REFERRAL_WINDOW_MS) }, OR: UNCLAIMED_REF },
-      data: { ref: creatorId },
-    });
-    if (credited.count === 1) await settleReferrals(creatorId);
-  } catch (error) {
-    captureError(error, { flow: 'referral-points' });
-  }
+/**
+ * Credits a Plan's creator with a brand-new member who joined from its link,
+ * unless someone else already was. Runs in the transaction that writes the
+ * seat: a later join finds the seat and would never retry a lost credit.
+ */
+export async function claimPlanInvite(tx: Pick<ReferralDatabase, 'user'>, memberId: string, creatorId: string, now = new Date()): Promise<boolean> {
+  if (memberId === creatorId) return false;
+  const credited = await tx.user.updateMany({
+    where: { id: memberId, createdAt: { gte: new Date(now.getTime() - PLAN_REFERRAL_WINDOW_MS) }, OR: UNCLAIMED_REF },
+    data: { ref: creatorId },
+  });
+  return credited.count === 1;
 }

@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { beforeEach, test } from 'node:test';
 import { db } from '../lib/db';
-import { creditPlanInvite, payInviterOf } from './referrals';
+import { claimPlanInvite, payInviterOf } from './referrals';
 
 const user = db.user as any;
 const pointTransaction = db.pointTransaction as any;
@@ -36,5 +36,5 @@ test('nothing is paid until the invited member confirms their email', async () =
 
 test('a creator cannot refer themselves', async () => {
   user.updateMany = async () => assert.fail('must not credit yourself');
-  await creditPlanInvite('usr_ama', 'usr_ama');
+  assert.equal(await claimPlanInvite(db, 'usr_ama', 'usr_ama'), false);
 });

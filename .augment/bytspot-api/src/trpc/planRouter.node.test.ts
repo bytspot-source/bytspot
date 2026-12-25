@@ -62,6 +62,8 @@ function planFixture(overrides: Record<string, unknown> = {}) {
 }
 
 beforeEach(() => {
+  // Joining from a link also tries to credit the creator; nobody is new by default.
+  (db.user as any).updateMany = async () => ({ count: 0 });
   resetLocalRateLimitForTests();
   // Plan-add pushes resolve their audience here; nobody is addressable unless a test says so.
   user.findMany = async () => [];
@@ -559,6 +561,15 @@ test('A brand-new member who joins from the link earns the creator referral poin
     const age = Date.now() - credit.where.createdAt.gte.getTime();
     assert.ok(Math.abs(age - 48 * 60 * 60 * 1000) < 5_000);
     assert.deepEqual(paid.map((row) => [row.userId, row.amount]), [[creatorSeat.userId, 100]]);
+
+    // A failed payment keeps the seat; the claim is saved, so a later read pays it.
+    (db.pointTransaction as any).createMany = async () => { throw new Error('down'); };
+    await stranger().plans.joinByToken({ token: 'tok' });
+    (db.pointTransaction as any).createMany = async (args: any) => { paid.push(...args.data); return { count: 1 }; };
+
+    // A failed claim fails the join, so the seat is not kept without it and a retry can claim again.
+    user.updateMany = async () => { throw new Error('down'); };
+    await assert.rejects(() => stranger().plans.joinByToken({ token: 'tok' }));
 
     // An established or already credited member pays nobody.
     paid.length = 0;

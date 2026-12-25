@@ -258,6 +258,7 @@ model Venue {
   /// Stops whose venue was known when the item was written or backfilled.
   planItems      PlanItem[]
   promos         VenuePromo[]
+  tvScreens      TvScreen[]
 
   @@map("venues")
 }
@@ -2723,6 +2724,7 @@ model VenuePromo {
   venue  Venue             @relation(fields: [venueId], references: [id], onDelete: Cascade)
   photo  VenuePromoPhoto?
   events VenuePromoEvent[]
+  plays  TvPlay[]
 
   @@index([state, endsAt])
   @@index([venueId, endsAt])
@@ -2755,4 +2757,46 @@ model VenuePromoEvent {
 
   @@index([promoId, event, surface])
   @@map("venue_promo_events")
+}
+
+/// One TV running bytspot.app/screen. It shows a pairing code until an admin
+/// gives it a venue, and then only that venue's promos.
+model TvScreen {
+  id               String    @id @default(cuid())
+  venueId          String?   @map("venue_id")
+  label            String?
+  /// SHA-256 of the secret the TV holds. Cleared when the screen is removed.
+  tokenHash        String?   @unique @map("token_hash")
+  pairingCode      String?   @unique @map("pairing_code")
+  pairingExpiresAt DateTime? @map("pairing_expires_at")
+  pairedAt         DateTime? @map("paired_at")
+  pairedByUserId   String?   @map("paired_by_user_id")
+  lastSeenAt       DateTime? @map("last_seen_at")
+  removedAt        DateTime? @map("removed_at")
+  createdAt        DateTime  @default(now()) @map("created_at")
+
+  venue Venue?   @relation(fields: [venueId], references: [id], onDelete: Cascade)
+  plays TvPlay[]
+
+  @@index([venueId])
+  @@map("tv_screens")
+}
+
+/// A promo shown on a TV for its full time. The TV names each play, so sending
+/// one twice counts it once. It does not show that anyone watched.
+model TvPlay {
+  screenId   String   @map("screen_id")
+  playId     String   @map("play_id")
+  promoId    String   @map("promo_id")
+  startedAt  DateTime @map("started_at")
+  durationMs Int      @map("duration_ms")
+  receivedAt DateTime @default(now()) @map("received_at")
+
+  screen TvScreen   @relation(fields: [screenId], references: [id], onDelete: Cascade)
+  promo  VenuePromo @relation(fields: [promoId], references: [id], onDelete: Cascade)
+
+  @@id([screenId, playId])
+  @@index([promoId])
+  @@index([screenId, startedAt])
+  @@map("tv_plays")
 }

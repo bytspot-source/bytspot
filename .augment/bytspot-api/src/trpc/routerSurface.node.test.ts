@@ -56,6 +56,8 @@ const PUBLIC_MUTATIONS = new Set([
   'food.callToOrder',
   // Counts of promos seen, opened and tapped; guests browse before signing in. Nothing about the person.
   'promos.note',
+  // A TV has no account. It asks for a pairing code, then its own secret is the credential.
+  'tv.start', 'tv.sync',
   // Guarded by the cron secret rather than a session; see routes/cron.ts.
   'cron.crowdAlerts', 'cron.crowdSim',
 ]);

@@ -12,7 +12,7 @@ const promo = db.venuePromo as any;
 const event = db.venuePromoEvent as any;
 const venue = db.venue as any;
 const checkIn = db.checkIn as any;
-const saved = [promo, event, venue, checkIn].map((model) => [model, {
+const saved = [promo, event, venue, checkIn, db.tvPlay as any].map((model) => [model, {
   findMany: model.findMany, findFirst: model.findFirst, create: model.create, createMany: model.createMany, updateMany: model.updateMany, groupBy: model.groupBy,
 }] as const);
 const call = createCallerFactory(appRouter);
@@ -119,9 +119,10 @@ test('numbers split TV scans from app opens and count each member at the place o
   const p = { id: 'p1', venueId: 'v1', startsAt: new Date('2027-01-16T03:00:00Z'), endsAt: new Date('2027-01-16T07:00:00Z') };
   const count = (name: string, surface: string, n: number) => ({ promoId: 'p1', event: name, surface, _count: { _all: n } });
   event.groupBy = async () => [count('view', 'home', 9), count('open', 'home', 3), count('open', 'map', 1), count('open', 'tv', 5), count('action', 'home', 2)];
+  (db.tvPlay as any).groupBy = async () => [{ promoId: 'p1', _count: { _all: 40 } }];
   let where: any;
   const at = (userId: string, time: string, venueId = 'v1') => ({ userId, venueId, createdAt: new Date(time) });
   checkIn.findMany = async (args: any) => { where = args.where; return [at('a', '2027-01-16T04:00:00Z'), at('a', '2027-01-16T05:00:00Z'), at('b', '2027-01-16T07:00:00Z'), at('c', '2027-01-16T04:00:00Z', 'v2')]; };
-  assert.deepEqual((await promoNumbers([p])).get('p1'), { views: 9, opens: 4, scans: 5, actions: 2, checkIns: 1 });
+  assert.deepEqual((await promoNumbers([p])).get('p1'), { views: 9, opens: 4, scans: 5, actions: 2, checkIns: 1, plays: 40 });
   assert.deepEqual(where.proof, { not: 'self_reported' });
 });

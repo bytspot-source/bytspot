@@ -134,7 +134,7 @@ export async function notePromoEvents(events: { promoId: string; event: PromoEve
   return data.length;
 }
 
-export interface PromoNumbers { views: number; opens: number; scans: number; actions: number; checkIns: number }
+export interface PromoNumbers { views: number; opens: number; scans: number; actions: number; checkIns: number; plays: number }
 
 /**
  * Counts for Admin. Check-ins are different members proven to be at the venue
@@ -142,12 +142,13 @@ export interface PromoNumbers { views: number; opens: number; scans: number; act
  */
 export async function promoNumbers(promos: { id: string; venueId: string; startsAt: Date; endsAt: Date }[]): Promise<Map<string, PromoNumbers>> {
   if (!promos.length) return new Map();
-  const [events, checkIns] = await Promise.all([
+  const [events, checkIns, plays] = await Promise.all([
     db.venuePromoEvent.groupBy({ by: ['promoId', 'event', 'surface'], where: { promoId: { in: promos.map((p) => p.id) } }, _count: { _all: true } }),
     db.checkIn.findMany({
       where: { proof: { not: 'self_reported' }, OR: promos.map((p) => ({ venueId: p.venueId, createdAt: { gte: p.startsAt, lt: p.endsAt } })) },
       select: { venueId: true, userId: true, createdAt: true },
     }),
+    db.tvPlay.groupBy({ by: ['promoId'], where: { promoId: { in: promos.map((p) => p.id) } }, _count: { _all: true } }),
   ]);
   return new Map(promos.map((promo) => {
     const mine = events.filter((e) => e.promoId === promo.id);
@@ -159,6 +160,7 @@ export async function promoNumbers(promos: { id: string; venueId: string; starts
       scans: sum(mine.filter((e) => e.event === 'open' && e.surface === 'tv')),
       actions: sum(mine.filter((e) => e.event === 'action')),
       checkIns: new Set(came.map((c) => c.userId)).size,
+      plays: plays.find((row) => row.promoId === promo.id)?._count._all ?? 0,
     }];
   }));
 }

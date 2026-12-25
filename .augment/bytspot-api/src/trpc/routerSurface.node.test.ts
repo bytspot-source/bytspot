@@ -54,6 +54,8 @@ const PUBLIC_MUTATIONS = new Set([
   'home.tap',
   // The number behind Call to order; a visitor may have no account. Counted, with nothing about the person.
   'food.callToOrder',
+  // Counts of promos seen, opened and tapped; guests browse before signing in. Nothing about the person.
+  'promos.note',
   // Guarded by the cron secret rather than a session; see routes/cron.ts.
   'cron.crowdAlerts', 'cron.crowdSim',
 ]);

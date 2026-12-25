@@ -109,6 +109,8 @@ import { adminVendorsRouter } from './adminVendorsRouter';
 import { adminHostBandsRouter } from './adminHostBandsRouter';
 import { adminFoodRouter } from './adminFoodRouter';
 import { foodRouter } from './foodRouter';
+import { adminPromosRouter } from './adminPromosRouter';
+import { promosRouter } from './promosRouter';
 import { adminSafetyRouter } from './adminSafetyRouter';
 import { safetyRouter } from './safetyRouter';
 import { salesRouter } from './salesRouter';
@@ -1712,6 +1714,7 @@ const adminRouter = router({
   vendors: adminVendorsRouter,
   hostBands: adminHostBandsRouter,
   food: adminFoodRouter,
+  promos: adminPromosRouter,
   growth: adminGrowthRouter,
   safety: adminSafetyRouter,
   /** admin.platformFee query — the live rate plus recent changes. */
@@ -2021,6 +2024,7 @@ export const appRouter = router({
   pitch: pitchRouter,
   home: homeRouter,
   food: foodRouter,
+  promos: promosRouter,
 });
 
 /** Export type for frontend — this is the magic for end-to-end safety */

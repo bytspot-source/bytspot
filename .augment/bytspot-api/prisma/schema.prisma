@@ -257,6 +257,7 @@ model Venue {
   menuLocation   VendorLocation? @relation("MenuVenue")
   /// Stops whose venue was known when the item was written or backfilled.
   planItems      PlanItem[]
+  promos         VenuePromo[]
 
   @@map("venues")
 }
@@ -2697,4 +2698,61 @@ model FoodCallTap {
 
   @@index([listingId, tappedAt])
   @@map("food_call_taps")
+}
+
+/// A promo the Bytspot team posts for a listed bar or restaurant. Guests see it
+/// only while it is live and has not ended.
+model VenuePromo {
+  id              String   @id @default(cuid())
+  venueId         String   @map("venue_id")
+  /// "dj", "live_music", "food", "game_night" or "theme_night".
+  kind            String
+  title           String
+  details         String?
+  startsAt        DateTime @map("starts_at")
+  endsAt          DateTime @map("ends_at")
+  /// "none", "rsvp", "tickets" or "table". A table uses the venue's own booking link.
+  action          String   @default("none")
+  actionUrl       String?  @map("action_url")
+  /// "draft", "live" or "paused".
+  state           String   @default("draft")
+  createdByUserId String   @map("created_by_user_id")
+  createdAt       DateTime @default(now()) @map("created_at")
+  updatedAt       DateTime @updatedAt @map("updated_at")
+
+  venue  Venue             @relation(fields: [venueId], references: [id], onDelete: Cascade)
+  photo  VenuePromoPhoto?
+  events VenuePromoEvent[]
+
+  @@index([state, endsAt])
+  @@index([venueId, endsAt])
+  @@map("venue_promos")
+}
+
+model VenuePromoPhoto {
+  id         String   @id @default(cuid())
+  promoId    String   @unique @map("promo_id")
+  mimeType   String   @map("mime_type")
+  bytes      Bytes?
+  byteSize   Int      @map("byte_size")
+  storageKey String?  @unique @map("storage_key")
+  createdAt  DateTime @default(now()) @map("created_at")
+
+  promo VenuePromo @relation(fields: [promoId], references: [id], onDelete: Cascade)
+
+  @@map("venue_promo_photos")
+}
+
+/// A promo was seen, opened, or its button tapped. Nothing about the guest is kept.
+model VenuePromoEvent {
+  id        String   @id @default(cuid())
+  promoId   String   @map("promo_id")
+  event     String
+  surface   String
+  createdAt DateTime @default(now()) @map("created_at")
+
+  promo VenuePromo @relation(fields: [promoId], references: [id], onDelete: Cascade)
+
+  @@index([promoId, event, surface])
+  @@map("venue_promo_events")
 }

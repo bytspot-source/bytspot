@@ -39,6 +39,7 @@ import {
 } from '../vendor/otp';
 import { refreshUserIdentityHashes } from '../services/userIdentityHashes';
 import { INVITE_LINK_BASE, inviteCodeFor, signupRef } from '../services/inviteCodes';
+import { payInviterOf, REFERRAL_POINTS, settleReferralsQuietly } from '../services/referrals';
 import { sendCrowdAlertEmail } from '../lib/email';
 import { crowdEmitter } from '../routes/venues';
 import { projectVenuePhoto } from '../services/venuePhotoProvenance';
@@ -211,7 +212,10 @@ async function providerSignIn(identity: VerifiedProviderIdentity, clientKey: str
     throw new TRPCError({ code: 'UNAUTHORIZED', message: 'This account is no longer available' });
   }
   const session = await memberSession(result.user.id, result.user.email);
-  if (result.isNewUser) sendWelcomeEmail(result.user.email, (result.user.name ?? '').split(' ')[0]).catch(() => {});
+  if (result.isNewUser) {
+    sendWelcomeEmail(result.user.email, (result.user.name ?? '').split(' ')[0]).catch(() => {});
+    void payInviterOf(result.user.id);
+  }
   return { ...session, user: result.user, isNewUser: result.isNewUser, emailVerified: true as const, deletionCancelled: deletion === 'restored' };
 }
 
@@ -458,8 +462,9 @@ const authRouter = router({
   /** The member's invite code and link, and how many members joined with it. */
   invite: protectedProcedure.query(async ({ ctx }) => {
     const code = await inviteCodeFor(ctx.user.userId);
+    await settleReferralsQuietly(ctx.user.userId);
     const referralCount = await countConfirmedReferrals(ctx.user.userId);
-    return { code, link: INVITE_LINK_BASE + code, referralCount };
+    return { code, link: INVITE_LINK_BASE + code, referralCount, pointsPerReferral: REFERRAL_POINTS };
   }),
 
   /**
@@ -521,6 +526,7 @@ const authRouter = router({
       });
       void refreshUserIdentityHashes(user.id, { email: user.email });
       welcomeConfirmedMember(user);
+      void payInviterOf(user.id);
       return { emailVerified: true as const };
     }),
 
@@ -609,7 +615,10 @@ const authRouter = router({
         select: { id: true, email: true, name: true },
       });
       if (!existing.emailVerifiedAt || deletion === 'restored') void refreshUserIdentityHashes(user.id, { email: user.email });
-      if (!existing.emailVerifiedAt) welcomeConfirmedMember({ ...user, createdAt: existing.createdAt });
+      if (!existing.emailVerifiedAt) {
+        welcomeConfirmedMember({ ...user, createdAt: existing.createdAt });
+        void payInviterOf(user.id);
+      }
 
       await signOutSessionsIssuedBefore(user.id);
       await signOutEverywhere(user.id, Date.now(), 'member').catch((error) => captureError(error, { flow: 'password-reset' }));
@@ -707,6 +716,7 @@ const authRouter = router({
         await signOutSessionsIssuedBefore(existing.id);
         await signOutEverywhere(existing.id, Date.now(), 'member').catch((error) => captureError(error, { flow: 'provider-link' }));
         welcomeConfirmedMember(existing);
+        void payInviterOf(existing.id);
       }
       if (!existing.emailVerifiedAt || deletion === 'restored') void refreshUserIdentityHashes(existing.id, { email: existing.email });
       sendSignInMethodAddedEmail(existing.email, providerTitle(link.provider)).catch((error) => captureError(error, { flow: 'provider-link' }));

@@ -7,6 +7,7 @@ import { z } from 'zod';
 import { router, protectedProcedure } from './trpc';
 import { db } from '../lib/db';
 import { preferenceFilterInput } from '../services/preferenceFit';
+import { settleReferralsQuietly } from '../services/referrals';
 import {
   DELETION_GRACE_DAYS,
   isWithinGracePeriod,
@@ -53,6 +54,7 @@ function getTier(lifetime: number) {
 const pointsRouter = router({
   /** Get user's current points balance + tier */
   get: protectedProcedure.query(async ({ ctx }) => {
+    await settleReferralsQuietly(ctx.user.userId);
     const txns = await db.pointTransaction.findMany({
       where: { userId: ctx.user.userId },
       orderBy: { createdAt: 'desc' },
@@ -68,6 +70,7 @@ const pointsRouter = router({
   history: protectedProcedure
     .input(z.object({ limit: z.number().min(1).max(100).optional().default(20), cursor: z.string().optional() }))
     .query(async ({ ctx, input }) => {
+      await settleReferralsQuietly(ctx.user.userId);
       const txns = await db.pointTransaction.findMany({
         where: { userId: ctx.user.userId },
         orderBy: { createdAt: 'desc' },

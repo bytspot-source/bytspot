@@ -2,6 +2,7 @@ import { Router, type Response } from 'express';
 import { config } from '../config';
 import { db } from '../lib/db';
 import { captureError } from '../lib/observability';
+import { inviteCodeFor } from '../services/inviteCodes';
 import { noteShareView } from '../services/shareViews';
 import { planEffectiveEnd } from '../trpc/planRouter';
 import {
@@ -80,6 +81,7 @@ function planLinkClosed(
 interface PublicPlan {
   hostName: string; title: string; when: string; area: string | null;
   shareUrl: string; userAgent: string | undefined; hasToken: boolean;
+  inviteCode: string | null;
 }
 
 function renderPage(plan: PublicPlan): string {
@@ -90,6 +92,9 @@ function renderPage(plan: PublicPlan): string {
   const description = `${title} · ${meta}`;
   const client = shareClient(plan.userAgent);
   const whenChip = `<span class="chip">${escapeHtml(plan.when)}</span>`;
+  const codeNote = plan.inviteCode
+    ? `\n<p class="note">New to Bytspot? Use invite code <strong>${escapeHtml(plan.inviteCode)}</strong> when you sign up.</p>`
+    : '';
   const areaChip = plan.area ? `<span class="chip">${escapeHtml(plan.area)}</span>` : '';
 
   return renderSharePage({
@@ -102,7 +107,7 @@ function renderPage(plan: PublicPlan): string {
     kicker: heading,
     heading: title,
     bodyHtml: `<div class="chips">${whenChip}${areaChip}</div>
-<p class="note">You're being invited — you decide if you're in. Bytspot is where the plan lives: see the details and RSVP.</p>`,
+<p class="note">You're being invited — you decide if you're in. Bytspot is where the plan lives: see the details and RSVP.</p>${codeNote}`,
     ctas: [openInBytspotCta(plan.shareUrl), appStoreCta()],
     footnote: shareFootnote(client, plan.hasToken ? 'plan-token' : 'plan'),
   });
@@ -144,7 +149,7 @@ planLandingRouter.get('/plan/:planId', async (req, res) => {
       where: { id: planId },
       select: {
         id: true, title: true, startsAt: true, endsAt: true, areaLabel: true,
-        lifecycle: true, expiresAt: true, deletedAt: true, creator: { select: { name: true } },
+        lifecycle: true, expiresAt: true, deletedAt: true, creatorUserId: true, creator: { select: { name: true } },
       },
     });
   } catch (err) {
@@ -158,6 +163,11 @@ planLandingRouter.get('/plan/:planId', async (req, res) => {
   if (!plan || planLinkClosed(plan, new Date())) return sendNotFound(res);
   noteShareView('plan', plan.id, req.get('user-agent'));
 
+  // Only an invite names the inviter's code, and the page works without it.
+  const inviteCode = token
+    ? await inviteCodeFor(plan.creatorUserId).catch((err) => { captureError(err, { route: 'plan-landing' }); return null; })
+    : null;
+
   const base = `${config.partyShareBaseUrl}/plan/${encodeURIComponent(plan.id)}`;
   const html = renderPage({
     hostName: firstName(plan.creator.name),
@@ -167,6 +177,7 @@ planLandingRouter.get('/plan/:planId', async (req, res) => {
     shareUrl: token ? `${base}?t=${encodeURIComponent(token)}` : base,
     userAgent: req.get('user-agent'),
     hasToken: Boolean(token),
+    inviteCode,
   });
 
   res.setHeader('Content-Type', 'text/html; charset=utf-8');

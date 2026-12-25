@@ -16,6 +16,7 @@ const proposed = {
   lifecycle: 'proposed',
   deletedAt: null,
   expiresAt: new Date(Date.now() + 7 * 24 * 60 * 60 * 1000),
+  creatorUserId: 'usr_ava',
   creator: { name: 'Ava Reed' },
 };
 
@@ -95,6 +96,22 @@ test('A token-bearing invite carries the token into the app hand-off and is neve
   assert.equal(cache, 'private, no-store');
   // Fresh installers are told to reopen the invite to take their seat.
   assert.match(html, /reopen this invite to take your seat/);
+});
+
+test('An invite names the creator\'s code; a preview does not, and a failed lookup keeps the page', async () => {
+  const user = db.user as any;
+  const original = user.findUnique;
+  try {
+    user.findUnique = async (args: any) => { assert.equal(args.where.id, 'usr_ava'); return { inviteCode: 'AMA7K2' }; };
+    assert.match((await get('plan-1', undefined, 'tok')).html, /invite code <strong>AMA7K2<\/strong>/);
+    assert.doesNotMatch((await get('plan-1')).html, /AMA7K2/);
+    user.findUnique = async () => { throw new Error('down'); };
+    const failed = await get('plan-1', undefined, 'tok');
+    assert.equal(failed.status, 200);
+    assert.doesNotMatch(failed.html, /invite code/);
+  } finally {
+    user.findUnique = original;
+  }
 });
 
 test('A token-less preview cannot be cached past deletion and never claims a seat', async () => {

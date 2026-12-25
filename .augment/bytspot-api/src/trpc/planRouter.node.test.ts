@@ -539,6 +539,43 @@ test('Join by link seats the holder as a guest who has yet to answer', async () 
   assert.equal(result.joinToken, undefined);
 });
 
+test('A brand-new member who joins from the link earns the creator referral points', async () => {
+  const user = db.user as any;
+  const original = { updateMany: user.updateMany, findMany: user.findMany, createMany: (db.pointTransaction as any).createMany };
+  let credit: any = null;
+  const paid: any[] = [];
+  try {
+    plan.findUnique = async () => planFixture({ participants: [creatorSeat, guestSeat] });
+    planParticipant.create = async (args: any) => ({ status: args.data.status });
+    user.updateMany = async (args: any) => { credit = args; return { count: 1 }; };
+    user.findMany = async (args: any) => (args.where?.ref ? [{ id: 'stranger-id' }] : []);
+    (db.pointTransaction as any).createMany = async (args: any) => { paid.push(...args.data); return { count: 1 }; };
+
+    await stranger().plans.joinByToken({ token: 'tok' });
+    assert.equal(credit.where.id, 'stranger-id');
+    assert.deepEqual(credit.data, { ref: creatorSeat.userId });
+    // Only a recent account nobody else was credited for.
+    assert.deepEqual(credit.where.OR, [{ ref: null }, { ref: 'native_ios' }]);
+    const age = Date.now() - credit.where.createdAt.gte.getTime();
+    assert.ok(Math.abs(age - 48 * 60 * 60 * 1000) < 5_000);
+    assert.deepEqual(paid.map((row) => [row.userId, row.amount]), [[creatorSeat.userId, 100]]);
+
+    // An established or already credited member pays nobody.
+    paid.length = 0;
+    user.updateMany = async () => ({ count: 0 });
+    await stranger().plans.joinByToken({ token: 'tok' });
+    assert.equal(paid.length, 0);
+
+    // Someone already on the Plan is not credited again.
+    user.updateMany = async () => assert.fail('an existing seat credits nobody');
+    await guest().plans.joinByToken({ token: 'tok' });
+  } finally {
+    user.updateMany = original.updateMany;
+    user.findMany = original.findMany;
+    (db.pointTransaction as any).createMany = original.createMany;
+  }
+});
+
 test('The join token is handed to the creator alone, never to a guest', async () => {
   plan.findUnique = async () => planFixture({ participants: [creatorSeat, guestSeat] });
   plan.findMany = async () => [planFixture({ participants: [creatorSeat, guestSeat] })];

@@ -30,6 +30,7 @@ function caller() {
 beforeEach(() => {
   user.findUnique = async () => ({ deletedAt: null, purgeAfter: null });
   user.update = async () => ({});
+  user.findMany = async () => [];
   userIdentityHash.deleteMany = async () => ({ count: 0 });
   userEmail.findMany = async () => [];
   userEmail.findUnique = async () => null;
@@ -620,6 +621,32 @@ test('the invite code is issued once and the link carries it', async () => {
   assert.equal(first.referralCount, 2);
   assert.deepEqual(await caller().auth.invite(), first);
   assert.equal(issued, 1);
+});
+
+test('opening the invite screen pays for friends who already joined, once each', async () => {
+  const ledger = new Map<string, any>();
+  user.findUnique = async () => ({ inviteCode: 'AMA7K2' });
+  user.count = async () => 2;
+  user.findMany = async (args: any) => {
+    assert.deepEqual(args.where, { ref: 'usr_me', emailVerifiedAt: { not: null }, id: { not: 'usr_me' } });
+    return [{ id: 'usr_a' }, { id: 'usr_b' }];
+  };
+  (db.pointTransaction as any).createMany = async (args: any) => {
+    assert.equal(args.skipDuplicates, true);
+    for (const row of args.data) if (!ledger.has(row.id)) ledger.set(row.id, row);
+    return { count: args.data.length };
+  };
+
+  assert.equal((await caller().auth.invite()).pointsPerReferral, 100);
+  await caller().auth.invite();
+  const rows = [...ledger.values()];
+  assert.equal(rows.length, 2);
+  assert.ok(rows.every((row) => row.userId === 'usr_me' && row.type === 'earn' && row.amount === 100 && row.category === 'referral'));
+  assert.ok(rows.every((row) => !row.id.includes('usr_')), 'the ledger must not reveal the friend\'s account id');
+
+  // A ledger outage never hides the invite code.
+  (db.pointTransaction as any).createMany = async () => { throw new Error('down'); };
+  assert.equal((await caller().auth.invite()).code, 'AMA7K2');
 });
 
 test('signing up with an invite code in any letter case credits the inviter', async () => {

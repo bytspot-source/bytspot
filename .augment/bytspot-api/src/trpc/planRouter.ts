@@ -31,6 +31,7 @@ import { resolveCardFacts, resolvePlaceContact, resolvePlaceHours, resolvePlaceL
 import { partyCovers, posterSelect, posterURL } from '../services/partyCovers';
 import { dispatchPlanChanged, dispatchPlanDecided, dispatchPlanInvited, dispatchPlanItemAdded, dispatchPlanJoined, type PlanChange } from '../services/planAlerts';
 import { filteredText } from '../lib/contentFilter';
+import { creditPlanInvite } from '../services/referrals';
 import { CAR_PROVIDERS, HANDOFF_NEED, RIDE_PROVIDERS, carTitle, handoffView, rideTitle } from '../services/planHandoffs';
 
 /**
@@ -1485,6 +1486,7 @@ export const planRouter = router({
       const now = new Date();
       await ensureTableBookingLinks();
       let seatedPlanId: string | null = null;
+      let creatorUserId: string | null = null;
       // Reading the cap and then writing against it has to say Serializable out
       // loud, exactly as invite does: concurrent joins could each pass a stale
       // cap check and push the Plan past MAX_PLAN_PARTICIPANTS.
@@ -1540,9 +1542,11 @@ export const planRouter = router({
           status: 'invited', respondedAt: null, createdAt: now, updatedAt: now,
         } as LoadedPlan['participants'][number]);
         seatedPlanId = plan.id;
+        creatorUserId = plan.creatorUserId;
         return serializePlan(plan, now, ctx.user.userId, granted);
       }, 'Another change to this Plan is in flight. Try again.');
       if (seatedPlanId) dispatchPlanJoined({ planId: seatedPlanId, joinerUserId: ctx.user.userId });
+      if (seatedPlanId && creatorUserId) await creditPlanInvite(ctx.user.userId, creatorUserId, now);
       return withPlanTimeZone(joined);
     }),
 

@@ -2227,7 +2227,9 @@ function testWalletCertificate(password: string): string {
 
 const walletParty = {
   id: 'party-1', title: 'First Listen', startsAt: new Date('2026-12-20T01:00:00Z'), endsAt: null,
-  venueName: 'Sample Venue', locationDisclosure: 'public',
+  venueName: 'Sample Venue', locationDisclosure: 'public', cancelledAt: null, accessMode: 'free-rsvp',
+  templateConfig: { kind: 'listening-party' }, lat: 33.749, lng: -84.388, hostUserId: 'host-1',
+  arrivalVenue: { name: 'Sample Venue', address: '1 Example Way', lat: 33.749, lng: -84.388 },
 };
 
 function passJson(pkpassBase64: string): any {
@@ -2263,7 +2265,7 @@ test('a Wallet pass carries the door credential, and only an admitted guest gets
   await assert.rejects(() => caller().events.pass.walletPass({ partyId: 'party-1' }), { code: 'FORBIDDEN' });
 
   const credential = 'A'.repeat(43);
-  partyGuest.findUnique = async () => ({ id: 'guest-1', accessGranted: true, credential });
+  partyGuest.findUnique = async () => ({ id: 'guest-1', accessGranted: true, credential, status: 'rsvp', ticketTierName: null, checkedInAt: null });
   const { partyId, pkpass } = await caller().events.pass.walletPass({ partyId: 'party-1' });
   assert.equal(partyId, 'party-1');
   const archive = Buffer.from(pkpass, 'base64');
@@ -2279,11 +2281,67 @@ test('a Wallet pass carries the door credential, and only an admitted guest gets
   assert.deepEqual(json.barcodes[0], { message: credential, format: 'PKBarcodeFormatQR', messageEncoding: 'iso-8859-1' });
   assert.equal(json.eventTicket.primaryFields[0].value, 'First Listen');
   assert.equal(json.eventTicket.auxiliaryFields[0].value, 'Sample Venue');
+  assert.equal(json.eventTicket.secondaryFields.find((field: any) => field.key === 'starts').dateStyle, 'PKDateStyleMedium');
+  assert.equal(json.eventTicket.secondaryFields.find((field: any) => field.key === 'starts').timeStyle, 'PKDateStyleShort');
+  assert.equal(json.eventTicket.headerFields[0].dateStyle, 'PKDateStyleMedium');
+  assert.equal(json.eventTicket.headerFields[0].timeStyle, 'PKDateStyleNone');
+  assert.equal(json.eventTicket.secondaryFields.find((field: any) => field.key === 'ticket').value, 'Free RSVP');
+  assert.deepEqual(json.associatedStoreIdentifiers, [6761876421]);
+  assert.equal(json.semantics.eventType, 'PKEventTypeGeneric');
+  assert.equal(Date.parse(json.relevantDates[0].startDate), Date.parse('2026-12-19T22:00:00Z'));
   assert.equal(Date.parse(json.expirationDate), Date.parse('2026-12-20T07:00:00Z'), 'a party without an end expires six hours after it starts');
-  assert.equal(json.eventTicket.secondaryFields[0].value, '2026-12-20T01:00:00Z');
+  assert.equal(json.eventTicket.secondaryFields.find((field: any) => field.key === 'starts').value, '2026-12-20T01:00:00Z');
   assert.equal((await caller().events.pass.attendeeCredential({ partyId: 'party-1' })).attendeeCredential, credential, 'the app QR and the Wallet QR are the same');
 
-  party.findFirst = async () => ({ ...walletParty, locationDisclosure: 'after-rsvp' });
+  party.findFirst = async () => ({ ...walletParty, locationDisclosure: 'after-approval' });
+  const revealed = passJson((await caller().events.pass.walletPass({ partyId: 'party-1' })).pkpass);
+  assert.equal(revealed.eventTicket.auxiliaryFields[0].value, 'Sample Venue', 'an approved guest may see the venue name');
+  assert.equal(revealed.locations, undefined, 'after-approval passes never carry coordinates');
+  assert.equal(JSON.stringify(revealed).includes('1 Example Way'), false);
+  assert.equal(revealed.eventTicket.backFields.find((field: any) => field.key === 'directions').value, 'Open Bytspot for directions.');
+
+  party.findFirst = async () => ({ ...walletParty, locationDisclosure: 'withheld' });
   const hidden = passJson((await caller().events.pass.walletPass({ partyId: 'party-1' })).pkpass);
-  assert.deepEqual(hidden.eventTicket.auxiliaryFields ?? [], [], 'a venue the host kept private is not on the pass');
+  assert.deepEqual(hidden.eventTicket.auxiliaryFields ?? [], [], 'a withheld venue is not on the pass');
+  assert.equal(JSON.stringify(hidden).includes('Sample Venue'), false);
+  assert.equal(hidden.locations, undefined);
+});
+
+test('a Wallet pass is refused for a cancelled party and for a guest who lost access', async () => {
+  (config as any).applePassCertPassword = 'test-pass-password';
+  (config as any).applePassCertP12Base64 = testWalletCertificate('test-pass-password');
+  const credential = 'A'.repeat(43);
+  const walletCaller = (userId: string) => createCaller({ user: { userId, email: `${userId}@bytspot.com` }, clientRateLimitKey: `wallet-${userId}` });
+  partyGuest.findUnique = async () => ({ id: 'guest-1', accessGranted: true, credential, status: 'rsvp', ticketTierName: null, checkedInAt: null });
+
+  party.findFirst = async () => ({ ...walletParty, cancelledAt: new Date('2026-12-19T00:00:00Z') });
+  await assert.rejects(() => walletCaller('wallet-cancelled').events.pass.walletPass({ partyId: 'party-1' }), { code: 'PRECONDITION_FAILED' });
+
+  party.findFirst = async () => walletParty;
+  for (const status of ['refunded', 'refund-required', 'disputed', 'declined', 'removed']) {
+    partyGuest.findUnique = async () => ({ id: 'guest-1', accessGranted: false, credential: null, status, ticketTierName: null, checkedInAt: null });
+    await assert.rejects(() => walletCaller(`wallet-${status}`).events.pass.walletPass({ partyId: 'party-1' }), { code: 'FORBIDDEN' }, status);
+  }
+
+  partyGuest.findUnique = async () => ({ id: 'guest-1', accessGranted: true, credential, status: 'rsvp', ticketTierName: null, checkedInAt: null });
+  (db.userBlock as any).findFirst = async () => ({ id: 'block-1' });
+  try {
+    await assert.rejects(() => walletCaller('wallet-blocked').events.pass.walletPass({ partyId: 'party-1' }), { code: 'FORBIDDEN' });
+  } finally {
+    (db.userBlock as any).findFirst = async () => null;
+  }
+});
+
+test('a checked-in guest still receives a voided Wallet pass', async () => {
+  (config as any).applePassCertPassword = 'test-pass-password';
+  (config as any).applePassCertP12Base64 = testWalletCertificate('test-pass-password');
+  party.findFirst = async () => walletParty;
+  partyGuest.findUnique = async () => ({
+    id: 'guest-1', accessGranted: true, credential: 'A'.repeat(43), status: 'checked-in',
+    ticketTierName: null, checkedInAt: new Date('2026-12-20T01:10:00Z'),
+  });
+  const checkedIn = createCaller({ user: { userId: 'wallet-checked-in', email: 'checked-in@bytspot.com' }, clientRateLimitKey: 'wallet-checked-in' });
+  const json = passJson((await checkedIn.events.pass.walletPass({ partyId: 'party-1' })).pkpass);
+  assert.equal(json.voided, true);
+  assert.equal(json.barcodes[0].message, 'A'.repeat(43));
 });

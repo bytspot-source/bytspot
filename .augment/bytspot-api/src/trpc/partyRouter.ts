@@ -30,7 +30,10 @@ import { MAX_REQUEST_NOTES_PER_TICKET } from '../services/partyRequestNotes';
 import { musicInput, musicListing, musicSetTimeProblem, storedMusic } from '../services/partyMusic';
 import { assertPaidCheckoutAllowedForTrpc } from '../lib/paidCheckout';
 import { filteredText } from '../lib/contentFilter';
-import { partyWalletPass, walletPassConfigured } from '../services/walletPass';
+import {
+  partyWalletPass, walletAgeNotice, walletAppleMapsUrl, walletFrontVenueName,
+  walletPassConfigured, walletPublicCoordinates, walletTicketLabel,
+} from '../services/walletPass';
 
 const maxAlbumImages = 6;
 const partyKinds = ['listening-party', 'comedy-night', 'premiere', 'private-party', 'fan-meetup', 'release-party', 'pop-up'] as const;
@@ -1293,16 +1296,53 @@ export const partyPassRouter = router({
     .input(z.object({ partyId: z.string().min(1).max(128) }))
     .mutation(async ({ ctx, input }) => {
       if (!walletPassConfigured()) throw new TRPCError({ code: 'PRECONDITION_FAILED', message: 'Apple Wallet is not available yet.' });
-      const { party, guest } = await admittedGuest(input.partyId, ctx.user.userId);
+      const party = await db.party.findFirst({
+        where: { id: input.partyId, status: 'published' },
+        select: {
+          id: true, title: true, startsAt: true, endsAt: true, venueName: true, locationDisclosure: true,
+          cancelledAt: true, accessMode: true, templateConfig: true, lat: true, lng: true, hostUserId: true,
+          arrivalVenue: { select: { name: true, address: true, lat: true, lng: true } },
+        },
+      });
+      if (!party) throw new TRPCError({ code: 'NOT_FOUND', message: 'Party Pass not found.' });
+      // Cancelled rooms stay `published` so payment records survive, but the
+      // night is off: a door pass must not be issued for it.
+      if (party.cancelledAt) throw new TRPCError({ code: 'PRECONDITION_FAILED', message: 'This party was cancelled.' });
+      const guest = await db.partyGuest.findUnique({ where: { partyId_userId: { partyId: party.id, userId: ctx.user.userId } } });
+      const lostAccess = !guest?.accessGranted
+        || guest.status === 'refunded'
+        || guest.status === 'refund-required'
+        || guest.status === 'disputed'
+        || guest.status === 'declined'
+        || guest.status === 'removed';
+      if (!guest || lostAccess) throw new TRPCError({ code: 'FORBIDDEN', message: 'Party access is required before an attendee credential is issued.' });
+      if (await isBlockedBetween(ctx.user.userId, party.hostUserId)) {
+        throw new TRPCError({ code: 'FORBIDDEN', message: 'Party access is required before an attendee credential is issued.' });
+      }
       const credential = await issueAttendeeCredential(guest);
+      const locationLabel = walletFrontVenueName(party, true);
+      const publicPlace = party.locationDisclosure === 'public';
+      const coordinates = walletPublicCoordinates(party);
+      const address = publicPlace ? party.arrivalVenue?.address ?? null : null;
+      const mapsUrl = publicPlace && (address || coordinates)
+        ? walletAppleMapsUrl(coordinates ?? { address: address! }, party.arrivalVenue?.name ?? party.venueName)
+        : null;
       const pkpass = await partyWalletPass({
         serialNumber: guest.id,
         partyId: party.id,
         title: party.title,
         startsAt: party.startsAt,
         expiresAt: partyEndedAt(party),
-        locationLabel: party.locationDisclosure === 'public' ? party.venueName : null,
+        locationLabel,
         credential,
+        ticketLabel: walletTicketLabel(party.accessMode, guest.ticketTierName),
+        ticketTierName: party.accessMode === 'paid-ticket' ? guest.ticketTierName : null,
+        ageNotice: walletAgeNotice(party.templateConfig),
+        address,
+        mapsUrl,
+        latitude: coordinates?.latitude ?? null,
+        longitude: coordinates?.longitude ?? null,
+        voided: guest.checkedInAt != null || guest.status === 'checked-in',
       });
       return { partyId: party.id, pkpass: pkpass.toString('base64') };
     }),

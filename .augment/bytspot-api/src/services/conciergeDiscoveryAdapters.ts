@@ -1,3 +1,4 @@
+import { nearbyPartyEvents, promoEvents, readEventWithAI, ticketmasterEvents } from './conciergeEventSources';
 import { createHash } from 'node:crypto';
 import OpenAI from 'openai';
 import { cachedWithStale, gpPost } from '../trpc/placesRouter';
@@ -285,5 +286,11 @@ export function discoverConcierge(input: ConciergeInput, userId: string) {
   return createConciergeDiscovery({ venues: conciergeVenues, places: conciergePlacesSearch,
     reconcile: conciergeReconcilePlaces, plan: conciergePlanner, menuEvidence: findMenuEvidence, tableBookings: conciergeTableBookings,
     costs: (cards, size) => conciergeCosts(cards, size, userId),
+    events: [
+      (near, window, searches) => ticketmasterEvents(near, window, searches),
+      (near) => nearbyPartyEvents(near, userId),
+      (_near, window, _searches, now) => promoEvents(window, now),
+    ],
+    readEvent: readEventWithAI,
     area: conciergePlanArea, travel: conciergeTravelOptions, timeZone: (point) => areaTimeZone(point) })(input);
 }

@@ -11,6 +11,11 @@ import {
 } from './preferenceFit';
 import { budgetSchema, spendable, groupCost, budgetQuestion, costSchema, readBudget, type ChatBudget, type StopCost } from './conciergeBudget';
 import { LAUNCH_MARKET } from '../bytt-si/suggestions/area';
+import { LAUNCH_TIME_ZONE } from './areaTimeZone';
+import {
+  CONCIERGE_EVENT_LIMIT, conciergeEventSchema, EVENT_RADIUS_MILES, eventConversation, eventSubject, eventWhen, eventWindow, HOLIDAYS, matchEvents, otherWords,
+  requestFromReading, type ConciergeEvent, type EventCandidate, type EventRequest, type EventWindow,
+} from './conciergeEvents';
 
 export const coordinateSchema = z.object({
   lat: z.number().finite().min(-90).max(90),
@@ -30,6 +35,8 @@ export const conciergeDiscoverInput = z.object({
   budgetContext: budgetSchema.optional(),
   /** The guest turned on Smarter answers: their message text may go to the AI planner. Off, nothing leaves Bytspot. */
   smarter: z.boolean().optional(),
+  /** The app can show event cards. Without it, events are written into the reply. */
+  showsEvents: z.boolean().optional(),
 }).strict();
 
 /** A provider website is a handoff, never proof of a menu or a supported transaction. */
@@ -111,7 +118,7 @@ export type ConciergeTravelOption = z.infer<typeof conciergeTravelOptionSchema>;
 
 export const conciergeDiscoverOutput = z.object({
   version: z.literal(1), reply: z.string(), status: z.enum(['ready', 'needs_location', 'unavailable', 'empty']),
-  cards: z.array(conciergeCardSchema).max(3), refinements: z.array(z.string()).max(4),
+  cards: z.array(conciergeCardSchema).max(3), events: z.array(conciergeEventSchema).max(CONCIERGE_EVENT_LIMIT).default([]), refinements: z.array(z.string()).max(4),
   budget: budgetSchema.optional(),
   proposal: conciergeProposalSchema.nullable().default(null),
   proposedPlan: conciergeProposedPlanSchema.nullable().default(null),
@@ -215,7 +222,13 @@ export interface ConciergeDependencies {
   travel?(origin: Coordinate): Promise<ConciergeTravelOption[]>;
   /** The IANA zone a point keeps, or null when unknown. */
   timeZone?(point: Coordinate): Promise<string | null>;
+  /** Everything on near a point: ticketed events, parties this member may see, and promos. Each fails on its own. */
+  events?: ((near: Coordinate, window: EventWindow, searches: string[], now: Date) => Promise<EventCandidate[]>)[];
+  /** Smarter answers only: sorts a message the built-in event reader could not place. */
+  readEvent?(message: string, options: { signal: AbortSignal }): Promise<unknown>;
 }
+export const CONCIERGE_EVENTS_TIMEOUT_MS = 7000;
+export const CONCIERGE_EVENT_READER_TIMEOUT_MS = 1500;
 export const CONCIERGE_TRAVEL_TIMEOUT_MS = 1000;
 /** A named area further than this from the guest is not trusted (another city's Midtown). */
 export const PLAN_AREA_MAX_METERS = 80_000;
@@ -773,9 +786,96 @@ export function createConciergeDiscovery(dependencies: ConciergeDependencies) {
     return launch ? { point: launch, basis: 'launch_market' } : null;
   }
 
+  /** An event ask the built-in reader missed, only with Smarter answers and only for a message no place search claimed. */
+  async function eventFromAI(input: ConciergeInput, local: LocalPlan): Promise<EventRequest | null> {
+    if (!dependencies.readEvent || input.smarter !== true || local.action || local.search.rail !== 'explore' || local.search.mode !== 'category') return null;
+    const message = input.messages.filter((m) => m.role === 'user').at(-1)!.content;
+    const controller = new AbortController();
+    try {
+      return requestFromReading(await withDeadline(Promise.resolve().then(() => dependencies.readEvent!(message, { signal: controller.signal })),
+        CONCIERGE_EVENT_READER_TIMEOUT_MS), message);
+    } catch { return null; } finally { controller.abort(); }
+  }
+
+  /** The nearest place of each kind, for "something fun" and for kids. */
+  async function placesToGo(input: ConciergeInput & { location: Coordinate }, kinds: string[]): Promise<ConciergeCard[]> {
+    const found = await Promise.allSettled(kinds.map((kind) => searchStop({
+      location: input.location, preferences: input.preferences, messages: [{ role: 'user', content: kind }],
+    })));
+    const cards: ConciergeCard[] = [];
+    for (const each of found) {
+      const card = each.status === 'fulfilled' ? each.value.cards.find((c) => !cards.some((kept) => kept.id === c.id || (kept.placeId && kept.placeId === c.placeId))) : undefined;
+      if (card) cards.push(card);
+    }
+    return cards.slice(0, 3);
+  }
+
+  async function findEvents(input: ConciergeInput, request: EventRequest, turns: string[], acting: boolean): Promise<ConciergeResponse> {
+    const now = new Date();
+    const confirmed = turns.some((turn) => CONFIRM_LOCATION.test(turn));
+    const named = confirmed ? null : planArea([request.areaText]);
+    const areaName = named && !/^(?:city|town|area|neighborhood|us|you|home|christmas)$/i.test(named) ? named : null;
+    const destination = areaName ? await resolveDestination(areaName, input.location ?? null) : null;
+    const near = areaName ? destination?.point : input.location;
+    if (!near) return result('needs_location', areaName ? `I couldn't find ${areaName}. Name a city or neighborhood, or share your location.` : CONCIERGE_WHERE_REPLY);
+    const launch = { lat: LAUNCH_MARKET.lat, lng: LAUNCH_MARKET.lng };
+    let zone = LAUNCH_TIME_ZONE;
+    if (dependencies.timeZone && !withinSearch(launch, near, PLAN_AREA_MAX_METERS)) {
+      try { zone = (await withDeadline(dependencies.timeZone(near), CONCIERGE_TRAVEL_TIMEOUT_MS)) ?? zone; } catch { /* Keep the launch zone. */ }
+    }
+    const window = eventWindow(request, now, zone);
+    const words = otherWords(request, areaName);
+    const searches = request.holiday ? HOLIDAYS[request.holiday].search : [];
+    const asked = turns.map((turn) => distanceRequest(turn, 0)).filter((d) => d?.fixed).at(-1)?.radius;
+    const reach = asked ?? (turns.some((turn) => /\bcloser\b/i.test(turn)) ? 8 : EVENT_RADIUS_MILES) * METERS_PER_MILE;
+    const kidPlaces = ['zoo', 'museum', 'park'], funPlaces = ['tourist attractions', request.audience === 'adults' ? 'bar' : 'park'];
+    const [sources, early] = await Promise.all([
+      Promise.allSettled((dependencies.events ?? []).map((load) => withDeadline(Promise.resolve().then(() => load(near, window, searches, now)), CONCIERGE_EVENTS_TIMEOUT_MS))),
+      request.wantsPlaces ? placesToGo({ ...input, location: near }, request.audience === 'kids' ? kidPlaces : funPlaces) : Promise.resolve([]),
+    ]);
+    const failed = sources.some((source) => source.status === 'rejected') || !sources.length;
+    const candidates = sources.flatMap((source) => (source.status === 'fulfilled' ? source.value : []))
+      .filter((event) => event.lat === null || event.lng === null || withinSearch(near, { lat: event.lat, lng: event.lng }, reach));
+    const { events: matched, matchedTopic } = matchEvents(candidates, request, window, words, zone);
+    const events: ConciergeEvent[] = matched.map(({ tags: _tags, family: _family, timeKnown, timeZone, startsAt, ...event }) => ({
+      ...event, startsAt: startsAt.toISOString(), when: startsAt <= now ? 'On now' : eventWhen(startsAt, timeKnown, timeZone ?? zone),
+      distance: event.lat !== null && event.lng !== null ? milesLabel(distanceMeters(near, { lat: event.lat, lng: event.lng })) : null,
+    })).filter((event) => conciergeEventSchema.safeParse(event).success);
+    const cards = early.length || request.audience !== 'kids' || events.length >= 3 ? early : await placesToGo({ ...input, location: near }, kidPlaces);
+
+    const where = areaName ? `near ${areaName}` : 'near you';
+    const subject = eventSubject(request, words);
+    const lead = !events.length
+      ? failed ? 'I couldn’t check every event listing right now, and found none in the ones I could.' : `I didn’t find any ${subject} listed ${where} ${window.label}.`
+      : !matchedTopic ? `I didn’t find ${subject} listed ${where} ${window.label}. Here is what else is on.`
+        : events.length === 1 ? `I found one match for ${subject} ${where} ${window.label}.` : `Here are the next ${events.length} ${subject} ${where} ${window.label}.`;
+    // An app that can't show event cards gets the same facts as text.
+    const listed = input.showsEvents ? '' : events.map((event) => `\n• ${event.title}, ${event.when}${event.venueName ? `, ${event.venueName}` : ''}`).join('');
+    const reply = [
+      `${lead}${listed}${listed ? '\n' : ''}`,
+      acting ? 'Use the buttons on an event to get tickets or directions.' : '',
+      cards.length ? `${events.length ? 'You could also try these places.' : 'These places could work instead.'} Check their hours before you go.` : '',
+      events.length && request.audience === 'kids' ? 'Check the event page for age limits.' : '',
+      events.length && failed ? 'Some event listings are unavailable, so this may be incomplete.' : '',
+      'Free community events may not be listed.',
+    ].filter(Boolean).join(' ');
+    const today = request.when === 'any' ? ['This weekend', 'Tonight'] : request.when === 'this_weekend' ? ['Next weekend'] : ['This weekend'];
+    const refinements = [...today, ...(request.audience === 'any' ? ['For kids'] : [])];
+    const ready = cards.length > 0 || (input.showsEvents === true && events.length > 0);
+    const response = conciergeDiscoverOutput.parse({ version: 1, status: ready ? 'ready' : 'empty', reply, cards, events: input.showsEvents ? events : [], refinements });
+    return destination ? withTravel(response, input.location ?? null, destination.point) : response;
+  }
+
   async function discover(input: ConciergeInput): Promise<ConciergeResponse> {
     // Reading the request needs no location; the anchor is only used for wording, never to search.
     const local = planConcierge({ ...input, location: input.location ?? { lat: LAUNCH_MARKET.lat, lng: LAUNCH_MARKET.lng } });
+    // An act on shown results ("directions to the first") is about the search before it.
+    const userTurns = input.messages.filter((m) => m.role === 'user').map((m) => m.content.trim());
+    const asks = userTurns.filter((turn, index) => !CONFIRM_LOCATION.test(turn) && !(index > 0 && conciergeActionRequest(turn)));
+    if (dependencies.events && !proposedPlanNeeds(local.messages) && !UNSAFE.test(userTurns.at(-1)!)) {
+      const request = eventConversation(asks) ?? (local.blocked ? null : await eventFromAI(input, local));
+      if (request) return findEvents(input, request, userTurns, local.action !== null);
+    }
     if (local.blocked) return discoverOne(input);
     // An act on shown results resolves against the Plan's stops when the earlier request was a Plan.
     const wanted = proposedPlanNeeds(local.messages) ?? (input.budgetContext?.partySize && !budgetQuestion(input.budgetContext)

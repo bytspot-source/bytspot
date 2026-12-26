@@ -99,8 +99,13 @@ export type GuestPromo = ReturnType<typeof guestPromo>;
 
 /** Tonight's promos, soonest first, one for each venue so no place fills the row. */
 export async function tonightPromos(now: Date = new Date()): Promise<GuestPromo[]> {
+  return promosBetween(tonightWindow(now).endsAt, now);
+}
+
+/** Promos on now or starting before `until`, soonest first, one for each venue. */
+export async function promosBetween(until: Date, now: Date = new Date()): Promise<GuestPromo[]> {
   const rows = await db.venuePromo.findMany({
-    where: { ...visiblePromoWhere(now), startsAt: { lt: tonightWindow(now).endsAt } },
+    where: { ...visiblePromoWhere(now), startsAt: { lt: until } },
     select: GUEST_SELECT,
     orderBy: [{ startsAt: 'asc' }, { id: 'asc' }],
     take: 200,

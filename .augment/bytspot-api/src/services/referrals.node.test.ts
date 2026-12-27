@@ -9,6 +9,7 @@ let paid: any[] = [];
 
 beforeEach(() => {
   paid = [];
+  user.count = async () => 0;
   user.findMany = async () => [{ id: 'usr_new' }];
   pointTransaction.createMany = async (args: any) => { paid.push(...args.data); return { count: args.data.length }; };
 });

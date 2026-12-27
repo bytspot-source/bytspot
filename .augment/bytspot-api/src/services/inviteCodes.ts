@@ -44,6 +44,14 @@ export async function inviteCodeFor(userId: string, database: InviteCodeDatabase
   throw new Error('Could not issue a unique invite code');
 }
 
+/** The member who owns a typed invite code (any letter case), or null. */
+export async function inviteCodeOwnerId(raw: string, database: InviteCodeDatabase = db): Promise<string | null> {
+  const code = raw.trim().toUpperCase();
+  if (!CODE_PATTERN.test(code)) return null;
+  const owner = await database.user.findUnique({ where: { inviteCode: code }, select: { id: true } });
+  return owner?.id ?? null;
+}
+
 /**
  * What a signup stores as `ref`. An invite code (any letter case) becomes the
  * inviter's id; a member id from older links stays as it is; anything else is
@@ -52,10 +60,5 @@ export async function inviteCodeFor(userId: string, database: InviteCodeDatabase
 export async function signupRef(ref: string | null | undefined, database: InviteCodeDatabase = db): Promise<string | undefined> {
   const trimmed = ref?.trim();
   if (!trimmed) return undefined;
-  const code = trimmed.toUpperCase();
-  if (CODE_PATTERN.test(code)) {
-    const inviter = await database.user.findUnique({ where: { inviteCode: code }, select: { id: true } });
-    if (inviter) return inviter.id;
-  }
-  return trimmed;
+  return await inviteCodeOwnerId(trimmed, database) ?? trimmed;
 }

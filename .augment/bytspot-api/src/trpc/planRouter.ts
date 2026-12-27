@@ -32,6 +32,7 @@ import { partyCovers, posterSelect, posterURL } from '../services/partyCovers';
 import { dispatchPlanChanged, dispatchPlanDecided, dispatchPlanInvited, dispatchPlanItemAdded, dispatchPlanJoined, type PlanChange } from '../services/planAlerts';
 import { filteredText } from '../lib/contentFilter';
 import { claimPlanInvite, settleReferralsQuietly } from '../services/referrals';
+import { connectInvitedMemberQuietly } from '../services/friends';
 import { CAR_PROVIDERS, HANDOFF_NEED, RIDE_PROVIDERS, carTitle, handoffView, rideTitle } from '../services/planHandoffs';
 
 /**
@@ -1547,7 +1548,11 @@ export const planRouter = router({
         return serializePlan(plan, now, ctx.user.userId, granted);
       }, 'Another change to this Plan is in flight. Try again.');
       if (seatedPlanId) dispatchPlanJoined({ planId: seatedPlanId, joinerUserId: ctx.user.userId });
-      if (creditedCreatorId) await settleReferralsQuietly(creditedCreatorId);
+      if (creditedCreatorId) {
+        await settleReferralsQuietly(creditedCreatorId);
+        // An unconfirmed member is connected by payInviterOf once they confirm.
+        await connectInvitedMemberQuietly(ctx.user.userId, creditedCreatorId);
+      }
       return withPlanTimeZone(joined);
     }),
 

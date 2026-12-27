@@ -1,6 +1,7 @@
 import { createHash } from 'crypto';
 import { db } from '../lib/db';
 import { captureError } from '../lib/observability';
+import { connectInvitedMemberQuietly } from './friends';
 
 /**
  * Referral points. A new account's `ref` holds its inviter's id (see
@@ -52,13 +53,15 @@ export async function settleReferralsQuietly(inviterId: string): Promise<void> {
   }
 }
 
-/** Pays whoever invited this member. `ref` can also be a campaign source, which pays nobody. */
+/** Pays whoever invited this member and makes the two friends. `ref` can also be a campaign source, which does neither. */
 export async function payInviterOf(memberId: string): Promise<void> {
   try {
     const member = await db.user.findUnique({ where: { id: memberId }, select: { ref: true } });
     if (!member?.ref) return;
     const inviter = await db.user.findUnique({ where: { id: member.ref }, select: { id: true } });
-    if (inviter) await settleReferrals(inviter.id);
+    if (!inviter) return;
+    await settleReferralsQuietly(inviter.id);
+    await connectInvitedMemberQuietly(memberId, inviter.id);
   } catch (error) {
     captureError(error, { flow: 'referral-points' });
   }

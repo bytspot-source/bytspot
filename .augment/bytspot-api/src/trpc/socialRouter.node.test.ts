@@ -552,3 +552,47 @@ test('Rows stored before the pepper are rekeyed to exactly what a fresh sync wou
   // The rekeyed identity matches a newly synced contact for the same email.
   assert.deepEqual(written.identity, [{ userId: 'friend', hashedIdentity: keyContactHash(hashEmail('friend@bytspot.com')!), kind: 'email', createdAt, keyed: true }]);
 });
+
+test('A friend is added by their invite code, in any letter case', async () => {
+  user.findUnique = async ({ where }: any) => {
+    if ('inviteCode' in where) return where.inviteCode === 'AMA7K2' ? { id: 'friend' } : where.inviteCode === 'MYCDE2' ? { id: 'me' } : null;
+    return { id: where.id, name: 'Friend' };
+  };
+  const invite = await caller().social.invites.create({ targetType: 'inviteCode', targetValue: ' ama7k2 ', surface: 'network' });
+  assert.equal(invite.person.userId, 'friend');
+  await assert.rejects(() => caller().social.invites.create({ targetType: 'inviteCode', targetValue: 'MYCDE2' }), { code: 'BAD_REQUEST' });
+  for (const unknown of ['ZZZZZZ', 'friend']) {
+    await assert.rejects(() => caller().social.invites.create({ targetType: 'inviteCode', targetValue: unknown }), { code: 'NOT_FOUND' }, unknown);
+  }
+});
+
+test('Friends list names everyone accepted, whichever side asked, and hides closed accounts', async () => {
+  const member = (id: string, extra = {}) => ({ id, name: id, suspendedAt: null, deletedAt: null, ...extra });
+  let where: any;
+  socialInvitation.findMany = async (args: any) => {
+    where = args.where;
+    return [
+      { fromUserId: 'me', toUserId: 'ama', fromUser: member('me'), toUser: member('ama') },
+      { fromUserId: 'kofi', toUserId: 'me', fromUser: member('kofi'), toUser: member('me') },
+      { fromUserId: 'gone', toUserId: 'me', fromUser: member('gone', { deletedAt: new Date() }), toUser: member('me') },
+    ];
+  };
+  const { friends } = await caller().social.friends.list({ surface: 'network' });
+  assert.equal(where.status, 'accepted');
+  assert.deepEqual(friends, [{ userId: 'ama', name: 'ama' }, { userId: 'kofi', name: 'kofi' }]);
+});
+
+test('Removing a friend clears the pair and both circles, and refuses a non-friend', async () => {
+  const deleted: any[] = [];
+  let circles = 0;
+  socialInvitation.deleteMany = async ({ where }: any) => { deleted.push(where); return { count: 1 }; };
+  socialCircleMember.deleteMany = async () => { circles += 1; return { count: 0 }; };
+  assert.deepEqual(await caller().social.friends.remove({ userId: 'friend' }), { success: true });
+  assert.equal(deleted[0].status, 'accepted');
+  assert.equal(deleted.length, 2);
+  assert.equal(circles, 1);
+
+  socialInvitation.deleteMany = async () => ({ count: 0 });
+  await assert.rejects(() => caller().social.friends.remove({ userId: 'stranger' }), { code: 'NOT_FOUND' });
+  assert.equal(circles, 1);
+});

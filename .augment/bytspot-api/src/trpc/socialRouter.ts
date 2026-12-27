@@ -9,6 +9,8 @@ import { router, protectedProcedure, publicProcedure, rateLimitMiddleware } from
 import { db } from '../lib/db';
 import { blockedUserIds, isBlockedBetween } from '../services/safety';
 import { keyContactHash } from '../lib/contactHash';
+import { inviteCodeOwnerId } from '../services/inviteCodes';
+import { dispatchFriendAccepted, dispatchFriendRequest, friendPair } from '../services/friends';
 
 const surfaceInput = z.string().max(40).optional();
 // Clients send only salted SHA-256 hex digests of normalized contact
@@ -54,16 +56,18 @@ const socialInvitesRouter = router({
   create: protectedProcedure
     .use(rateLimitMiddleware({ windowMs: 60_000, max: 20, label: 'social:invites-create' }))
     .input(z.object({
-      targetType: z.literal('user'),
+      // `inviteCode` is the member's 6-character code; `user` is their account id.
+      targetType: z.enum(['user', 'inviteCode']),
       targetValue: z.string().min(1).max(128),
       groupId: z.string().min(1).max(128).optional(),
       surface: surfaceInput,
     }))
     .mutation(async ({ ctx, input }) => {
-      if (input.targetValue === ctx.user.userId) {
+      const targetId = input.targetType === 'inviteCode' ? await inviteCodeOwnerId(input.targetValue) : input.targetValue;
+      if (targetId === ctx.user.userId) {
         throw new TRPCError({ code: 'BAD_REQUEST', message: 'You cannot invite yourself.' });
       }
-      const target = await db.user.findUnique({ where: { id: input.targetValue }, select: { id: true, name: true } });
+      const target = targetId ? await db.user.findUnique({ where: { id: targetId }, select: { id: true, name: true } }) : null;
       // Someone either of them blocked reads exactly like nobody.
       if (!target || await isBlockedBetween(ctx.user.userId, target.id)) {
         throw new TRPCError({ code: 'NOT_FOUND', message: 'That member was not found.' });
@@ -122,6 +126,7 @@ const socialInvitesRouter = router({
         }
         throw error;
       }
+      if (!existingPair.some((row) => row.id === invite.id)) dispatchFriendRequest({ fromUserId: ctx.user.userId, toUserId: target.id });
       return {
         id: invite.id,
         direction: 'outgoing' as const,
@@ -180,6 +185,7 @@ const socialInvitesRouter = router({
         data: { status: input.response, respondedAt: new Date() },
       });
       if (updated.count !== 1) throw new TRPCError({ code: 'NOT_FOUND', message: 'That invitation is not awaiting your response.' });
+      if (input.response === 'accepted') dispatchFriendAccepted(input.inviteId);
       return { inviteId: input.inviteId, status: input.response };
     }),
 
@@ -195,6 +201,55 @@ const socialInvitesRouter = router({
         where: { id: input.inviteId, fromUserId: ctx.user.userId, status: 'pending' },
       });
       if (deleted.count !== 1) throw new TRPCError({ code: 'NOT_FOUND', message: 'That invitation is not awaiting cancellation.' });
+      return { success: true };
+    }),
+});
+
+/** Everyone the caller is connected with, however the connection started. */
+const socialFriendsRouter = router({
+  list: protectedProcedure
+    .input(z.object({ surface: surfaceInput }).optional())
+    .query(async ({ ctx }) => {
+      const me = ctx.user.userId;
+      const blocked = [...await blockedUserIds(me)];
+      const rows = await db.socialInvitation.findMany({
+        where: {
+          status: 'accepted',
+          OR: [{ fromUserId: me }, { toUserId: me }],
+          ...(blocked.length > 0 ? { NOT: [{ fromUserId: { in: blocked } }, { toUserId: { in: blocked } }] } : {}),
+        },
+        include: {
+          fromUser: { select: { id: true, name: true, suspendedAt: true, deletedAt: true } },
+          toUser: { select: { id: true, name: true, suspendedAt: true, deletedAt: true } },
+        },
+        orderBy: { respondedAt: 'desc' },
+        take: 500,
+      });
+      return {
+        friends: rows
+          .map((row) => (row.fromUserId === me ? row.toUser : row.fromUser))
+          .filter((friend) => !friend.suspendedAt && !friend.deletedAt)
+          .map((friend) => ({ userId: friend.id, name: displayName(friend.name) })),
+      };
+    }),
+
+  /** Either friend may end it. Both leave each other's circles; either may ask again. */
+  remove: protectedProcedure
+    .use(rateLimitMiddleware({ windowMs: 60_000, max: 30, label: 'social:friends-remove' }))
+    .input(z.object({ userId: z.string().min(1).max(128), surface: surfaceInput }))
+    .mutation(async ({ ctx, input }) => {
+      const me = ctx.user.userId;
+      const removed = await db.$transaction(async (tx) => {
+        const ended = await tx.socialInvitation.deleteMany({ where: { status: 'accepted', OR: friendPair(me, input.userId) } });
+        if (ended.count === 0) return ended;
+        // A "no" from before they were friends would silently swallow a new request.
+        await tx.socialInvitation.deleteMany({ where: { OR: friendPair(me, input.userId) } });
+        await tx.socialCircleMember.deleteMany({
+          where: { OR: [{ userId: input.userId, circle: { ownerId: me } }, { userId: me, circle: { ownerId: input.userId } }] },
+        });
+        return ended;
+      });
+      if (removed.count === 0) throw new TRPCError({ code: 'NOT_FOUND', message: 'You are not connected with that member.' });
       return { success: true };
     }),
 });
@@ -417,6 +472,7 @@ export async function mutualContactMatches(userId: string, myContactHashes?: str
 
 export const socialRouter = router({
   invites: socialInvitesRouter,
+  friends: socialFriendsRouter,
   groups: socialGroupsRouter,
   peopleMet: socialPeopleMetRouter,
 

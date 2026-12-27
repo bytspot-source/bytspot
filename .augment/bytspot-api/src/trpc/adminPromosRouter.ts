@@ -16,12 +16,12 @@ function audit(user: NonNullable<Context['user']>, action: string, detail: Recor
 
 /** admin.promos: promos for listed places, and what guests did with them. */
 export const adminPromosRouter = router({
-  /** Promos that have not ended, then the last 30 days of ended ones. */
+  /** Promos that have not ended, then the last 30 days of ended ones an admin has not removed. */
   list: limited('admin-promos-list').query(async ({ ctx }) => {
     assertBytspotAdmin(ctx.user);
     const now = new Date();
     const rows = await db.venuePromo.findMany({
-      where: { endsAt: { gt: new Date(now.getTime() - 30 * 24 * 60 * 60 * 1000) } },
+      where: { endsAt: { gt: new Date(now.getTime() - 30 * 24 * 60 * 60 * 1000) }, state: { not: 'removed' } },
       include: { venue: { select: { name: true, discoverable: true } }, photo: { select: { id: true } } },
       orderBy: { startsAt: 'asc' },
       take: 500,
@@ -88,6 +88,19 @@ export const adminPromosRouter = router({
       });
       if (!count) throw new TRPCError({ code: 'NOT_FOUND', message: 'This promo has ended.' });
       audit(ctx.user, 'admin.promos.setLive', { promoId: input.promoId, live: input.live });
+      return { ok: true as const };
+    }),
+
+  /** Takes an ended promo off the list. Its row stays, so its views and TV plays are kept. */
+  remove: limited('admin-promos-remove')
+    .input(z.object({ promoId }).strict())
+    .mutation(async ({ ctx, input }) => {
+      assertBytspotAdmin(ctx.user);
+      const { count } = await db.venuePromo.updateMany({
+        where: { id: input.promoId, endsAt: { lte: new Date() } }, data: { state: 'removed' },
+      });
+      if (!count) throw new TRPCError({ code: 'BAD_REQUEST', message: 'Only a promo that has ended can be removed.' });
+      audit(ctx.user, 'admin.promos.remove', { promoId: input.promoId });
       return { ok: true as const };
     }),
 });

@@ -2715,7 +2715,7 @@ model VenuePromo {
   /// "none", "rsvp", "tickets" or "table". A table uses the venue's own booking link.
   action          String   @default("none")
   actionUrl       String?  @map("action_url")
-  /// "draft", "live" or "paused".
+  /// "draft", "live", "paused", or "removed" once an admin clears an ended promo.
   state           String   @default("draft")
   createdByUserId String   @map("created_by_user_id")
   createdAt       DateTime @default(now()) @map("created_at")

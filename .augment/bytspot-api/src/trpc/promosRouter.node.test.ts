@@ -95,6 +95,7 @@ test('only an admin can read or change promos', async () => {
   await assert.rejects(member.venues({ query: 'bar' }), { code: 'FORBIDDEN' });
   await assert.rejects(member.save(input), { code: 'FORBIDDEN' });
   await assert.rejects(member.setLive({ promoId: 'p1', live: true }), { code: 'FORBIDDEN' });
+  await assert.rejects(member.remove({ promoId: 'p1' }), { code: 'FORBIDDEN' });
   let status = 0;
   const res: any = { status: (code: number) => { status = code; return res; }, json: () => res };
   await handlePromoPhotoUpload({ user: { userId: 'someone-else' }, params: { id: 'p1' }, body: {} } as any, res);
@@ -113,6 +114,22 @@ test('a new promo is a draft, and a table button needs the venue to take booking
   await assert.rejects(admin.save({ ...input, action: 'table' }), { code: 'BAD_REQUEST' });
   venue.findFirst = async () => null;
   await assert.rejects(admin.save(input), { code: 'BAD_REQUEST' });
+});
+
+test('only an ended promo can be removed, and it leaves the list with its row kept', async () => {
+  const admin = as('promo-admin').admin.promos;
+  let change: any;
+  promo.updateMany = async (args: any) => { change = args; return { count: 1 }; };
+  assert.deepEqual(await admin.remove({ promoId: 'p1' }), { ok: true });
+  assert.equal(change.where.id, 'p1');
+  assert.ok(change.where.endsAt.lte <= new Date());
+  assert.deepEqual(change.data, { state: 'removed' });
+  promo.updateMany = async () => ({ count: 0 });
+  await assert.rejects(admin.remove({ promoId: 'p1' }), { code: 'BAD_REQUEST' });
+  let where: any;
+  promo.findMany = async (args: any) => { where = args.where; return []; };
+  assert.deepEqual(await admin.list(), { promos: [] });
+  assert.deepEqual(where.state, { not: 'removed' });
 });
 
 test('numbers split TV scans from app opens and count each member at the place once', async () => {

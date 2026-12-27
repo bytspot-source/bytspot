@@ -6,7 +6,7 @@ import jwt from 'jsonwebtoken';
 import { config } from '../config';
 import { db } from '../lib/db';
 import type { AuthPayload } from '../middleware/auth';
-import { adminGroupFor } from '../services/adminRbac';
+import { verifiedAdminGroup } from '../services/adminRbac';
 import { menuRevisionMatches, menuSourceMime } from '../services/menuEvidence';
 import { captureError } from '../lib/observability';
 import { requireVendorSeat, type VendorContext } from '../middleware/vendorAuth';
@@ -635,7 +635,7 @@ function requestIsAdmin(authorization: string | undefined): boolean {
   if (!authorization?.startsWith('Bearer ')) return false;
   try {
     const payload = jwt.verify(authorization.slice('Bearer '.length).trim(), config.jwtSecret) as AuthPayload;
-    return adminGroupFor(payload.userId) !== null;
+    return verifiedAdminGroup(payload) !== null;
   } catch {
     return false;
   }

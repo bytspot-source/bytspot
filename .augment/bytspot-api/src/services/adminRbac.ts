@@ -37,12 +37,36 @@ export function adminGroupFor(userId: string | undefined, allowlist = config.adm
   return parseAllowlist(allowlist).get(normalized) ?? null;
 }
 
+/** How long an admin works before entering a new emailed code. */
+export const ADMIN_SESSION_SECS = 12 * 60 * 60;
+
+/** Whether this session entered the emailed admin code. ADMIN_SIGNIN_CODE=off accepts a password alone. */
+export function adminSessionVerified(user: AuthPayload): boolean {
+  return !config.adminSigninCode || user.adminVerified === true;
+}
+
+/** The admin group of a session that may act as admin, for REST routes. A password-only sign-in gets null. */
+export function verifiedAdminGroup(user: AuthPayload | null | undefined): AdminGroup | null {
+  return user && adminSessionVerified(user) ? adminGroupFor(user.userId) : null;
+}
+
+/**
+ * The Admin code goes to the account email, so a stolen password must not be
+ * able to move it. FORBIDDEN, not UNAUTHORIZED: the app would end the session.
+ */
+export function assertMayMoveAccountEmail(user: AuthPayload): void {
+  if (adminGroupFor(user.userId) && !adminSessionVerified(user)) {
+    throw new TRPCError({ code: 'FORBIDDEN', message: "This account opens Bytspot Admin, so its account email can't be changed here." });
+  }
+}
+
 /**
  * Fail-closed admin gate for authenticated procedures.
  *
  * Unauthenticated callers get UNAUTHORIZED; authenticated non-admins get
  * FORBIDDEN, so an admin surface never reports whether a given action exists
- * to an ordinary signed-in user.
+ * to an ordinary signed-in user. An admin who has not entered the emailed code
+ * gets UNAUTHORIZED, which sends the Admin site back to sign-in.
  */
 export function assertBytspotAdmin(user: AuthPayload | null | undefined): AdminGroup {
   if (!user) {
@@ -51,6 +75,9 @@ export function assertBytspotAdmin(user: AuthPayload | null | undefined): AdminG
   const group = adminGroupFor(user.userId);
   if (!group) {
     throw new TRPCError({ code: 'FORBIDDEN', message: 'Admin group membership required' });
+  }
+  if (!adminSessionVerified(user)) {
+    throw new TRPCError({ code: 'UNAUTHORIZED', message: 'Enter the Admin code sent to your email' });
   }
   return group;
 }

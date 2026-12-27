@@ -17,7 +17,7 @@ const saved = [promo, event, venue, checkIn, db.tvPlay as any].map((model) => [m
 }] as const);
 const call = createCallerFactory(appRouter);
 const guest = () => call({ user: null, clientRateLimitKey: 'promo-guest' } as Context);
-const as = (userId: string) => call({ user: { userId, email: `${userId}@example.test` }, clientRateLimitKey: 'promo-admin' } as Context);
+const as = (userId: string) => call({ user: { userId, email: `${userId}@example.test`, adminVerified: true }, clientRateLimitKey: 'promo-admin' } as Context);
 let previousAdmins: string;
 
 beforeEach(() => {

@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { beforeEach, test } from 'node:test';
 import { db } from '../lib/db';
-import { alertFriendAccepted, alertFriendRequest, connectInvitedMember } from './friends';
+import { alertFriendAccepted, alertFriendRequest, connectInvitedMember, connectPastInvites } from './friends';
 import { payInviterOf } from './referrals';
 
 const user = db.user as any;
@@ -75,4 +75,26 @@ test('the sender hears about an accepted request, and only an accepted one', asy
   invitation.findUnique = async () => ({ fromUserId: 'usr_ama', toUserId: 'usr_kofi', status: 'accepted' });
   assert.equal(await alertFriendAccepted('inv_1'), 1);
   assert.deepEqual(sends.map((s) => s.userId), ['usr_ama']);
+});
+
+test('past invites are connected once, silently, and never restored after a removal', async () => {
+  const before = new Date('2026-12-28T00:00:00Z');
+  let membersWhere: any;
+  user.findMany = async ({ where }: any) => {
+    if (where.id) return where.id.in.filter((id: string) => id === 'usr_ama').map((id: string) => ({ id }));
+    membersWhere = where;
+    return [{ id: 'usr_new', ref: 'usr_ama' }, { id: 'usr_qr', ref: 'qr' }];
+  };
+  (db.notificationSend as any).findFirst = async ({ where }: any) => sends.find((s) => s.userId === where.userId && where.dedupeKey.in.includes(s.dedupeKey)) ?? null;
+  (db.iOSPushDevice as any).findMany = async () => assert.fail('must not notify anyone');
+
+  assert.deepEqual(await connectPastInvites({ before, dryRun: true }), { candidates: 1, connected: 0, skipped: 0, alreadyDone: 0 });
+  assert.equal(created.length + sends.length, 0, 'a dry run writes nothing');
+  assert.deepEqual(membersWhere.emailVerifiedAt, { lt: before });
+
+  assert.equal((await connectPastInvites({ before })).connected, 1);
+  assert.deepEqual([created[0].fromUserId, created[0].toUserId, created[0].status], ['usr_ama', 'usr_new', 'accepted']);
+  // The row is gone (removed friend), and a second run leaves it gone.
+  assert.deepEqual(await connectPastInvites({ before }), { candidates: 1, connected: 0, skipped: 0, alreadyDone: 1 });
+  assert.equal(created.length, 1);
 });

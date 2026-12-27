@@ -2,7 +2,7 @@ import { db } from '../lib/db';
 import { config } from '../config';
 import { captureError } from '../lib/observability';
 import { isBlockedBetween } from './safety';
-import { sendOnce } from './scheduledPushes';
+import { claimNotificationSend, sendOnce } from './scheduledPushes';
 
 /**
  * Friends are accepted `social_invitations` rows. Joining with someone's
@@ -65,9 +65,9 @@ export function dispatchFriendAccepted(inviteId: string): void {
 /**
  * Makes a newly joined member and whoever invited them friends. Returns false
  * when they already are, when either said no before, or when either cannot be
- * connected.
+ * connected. `silent` tells nobody.
  */
-export async function connectInvitedMember(memberId: string, inviterId: string, now = new Date()): Promise<boolean> {
+export async function connectInvitedMember(memberId: string, inviterId: string, { now = new Date(), silent = false } = {}): Promise<boolean> {
   if (memberId === inviterId) return false;
   const active = await db.user.count({
     where: { id: { in: [memberId, inviterId] }, emailVerifiedAt: { not: null }, deletedAt: null, suspendedAt: null },
@@ -90,6 +90,7 @@ export async function connectInvitedMember(memberId: string, inviterId: string, 
     });
     if (created.count === 0) return false;
   }
+  if (silent) return true;
   await sendOnce({
     userIds: [inviterId],
     categories: ['reminders'],
@@ -109,4 +110,37 @@ export async function connectInvitedMemberQuietly(memberId: string, inviterId: s
   } catch (error) {
     captureError(error, { flow: 'invite-friend' });
   }
+}
+
+export interface PastInviteReport { candidates: number; connected: number; skipped: number; alreadyDone: number }
+
+/**
+ * Connects members whose email was confirmed before `before` with whoever
+ * invited them, telling nobody. Each pair is handled once: the claimed key
+ * keeps a second run from restoring a friend someone has since removed.
+ */
+export async function connectPastInvites({ before, dryRun = false }: { before: Date; dryRun?: boolean }): Promise<PastInviteReport> {
+  const members = await db.user.findMany({
+    where: { ref: { not: null }, emailVerifiedAt: { lt: before }, deletedAt: null, suspendedAt: null },
+    select: { id: true, ref: true },
+  });
+  // `ref` can also be a campaign source.
+  const inviters = new Set((await db.user.findMany({
+    where: { id: { in: [...new Set(members.map((member) => member.ref!))] } },
+    select: { id: true },
+  })).map((inviter) => inviter.id));
+  const pairs = members.filter((member) => inviters.has(member.ref!) && member.ref !== member.id);
+
+  const report: PastInviteReport = { candidates: pairs.length, connected: 0, skipped: 0, alreadyDone: 0 };
+  if (dryRun) return report;
+  for (const { id: memberId, ref } of pairs) {
+    const handled = await db.notificationSend.findFirst({
+      where: { userId: ref!, dedupeKey: { in: [`friend.joined:${memberId}`, `friend.past-invite:${memberId}`] } },
+      select: { userId: true },
+    });
+    if (handled || !await claimNotificationSend(ref!, `friend.past-invite:${memberId}`)) report.alreadyDone += 1;
+    else if (await connectInvitedMember(memberId, ref!, { silent: true })) report.connected += 1;
+    else report.skipped += 1;
+  }
+  return report;
 }

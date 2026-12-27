@@ -5,7 +5,8 @@ import { config } from '../config';
 import { db } from '../lib/db';
 import type { AuthPayload } from '../middleware/auth';
 import { handlePromoPhotoUpload } from '../routes/promoPhotos';
-import { verifiedAdminGroup } from '../services/adminRbac';
+import { holdPendingEmail } from '../services/accountEmails';
+import { assertMayMoveAccountEmail, verifiedAdminGroup } from '../services/adminRbac';
 import { createChallenge } from '../vendor/otp';
 import { redisHandle } from '../vendor/redisHandle';
 import { appRouter } from './router';
@@ -97,9 +98,23 @@ test('photo uploads need the code too', async () => {
   assert.equal(status, 403);
 });
 
-test('a stolen password cannot move the admin account email, which is where the code goes', async () => {
-  user.update = async () => assert.fail('the email must not change');
-  await assert.rejects(as().auth.makeAccountEmail({ email: 'thief@example.test' }), { code: 'UNAUTHORIZED' });
+test('a stolen password cannot move the admin account email by any route, which is where the code goes', async () => {
+  const moved: string[] = [];
+  user.update = async () => { moved.push('update'); return {}; };
+  (db.userEmail as any).create = async () => { moved.push('extra'); return {}; };
+  await assert.rejects(as().auth.makeAccountEmail({ email: 'thief@example.test' }), { code: 'FORBIDDEN' });
+  await assert.rejects(as().auth.addEmail({ email: 'thief@example.test', makeAccountEmail: true }), { code: 'FORBIDDEN' });
+  // A request held from before this rule is refused when it is confirmed.
+  const held = await createChallenge('thief@example.test', 'boss', 'email');
+  await holdPendingEmail(held.id, { email: 'thief@example.test', makeAccountEmail: true });
+  await assert.rejects(as().auth.confirmAddEmail({ challengeId: held.id, code: held.code }), { code: 'FORBIDDEN' });
+  assert.deepEqual(moved, []);
+  assert.equal(sent.length, 0);
+});
+
+test('members, and admins who entered the code, can still change their account email', () => {
+  assert.doesNotThrow(() => assertMayMoveAccountEmail({ userId: 'guest', email: 'g@x.test' }));
+  assert.doesNotThrow(() => assertMayMoveAccountEmail({ userId: 'boss', email: 'b@x.test', adminVerified: true }));
 });
 
 test('an email that fails to send says so and can be tried again at once', async () => {

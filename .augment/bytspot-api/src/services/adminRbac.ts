@@ -51,6 +51,16 @@ export function verifiedAdminGroup(user: AuthPayload | null | undefined): AdminG
 }
 
 /**
+ * The Admin code goes to the account email, so a stolen password must not be
+ * able to move it. FORBIDDEN, not UNAUTHORIZED: the app would end the session.
+ */
+export function assertMayMoveAccountEmail(user: AuthPayload): void {
+  if (adminGroupFor(user.userId) && !adminSessionVerified(user)) {
+    throw new TRPCError({ code: 'FORBIDDEN', message: "This account opens Bytspot Admin, so its account email can't be changed here." });
+  }
+}
+
+/**
  * Fail-closed admin gate for authenticated procedures.
  *
  * Unauthenticated callers get UNAUTHORIZED; authenticated non-admins get

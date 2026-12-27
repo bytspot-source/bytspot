@@ -4,7 +4,7 @@ import { db } from '../lib/db';
 import { getRedis } from '../lib/redis';
 import { captureError } from '../lib/observability';
 import { requireAuth } from '../middleware/auth';
-import { adminGroupFor, auditAdminAction, type AdminGroup } from '../services/adminRbac';
+import { auditAdminAction, verifiedAdminGroup, type AdminGroup } from '../services/adminRbac';
 import { isVenueMediaKind, venueMediaUrl, venueObjectKey, VENUE_GALLERY_CAP } from '../services/venueMedia';
 import {
   MEDIA_MAX_VIDEO_BYTES,
@@ -48,7 +48,7 @@ const videoIntentBody = z.object({
 type AdminRequest = Request & { adminGroup?: AdminGroup };
 
 function requireAdmin(req: AdminRequest, res: Response, next: NextFunction): void {
-  const group = adminGroupFor(req.user?.userId);
+  const group = verifiedAdminGroup(req.user);
   if (!group) {
     res.status(403).json({ error: 'Admin group membership required' });
     return;

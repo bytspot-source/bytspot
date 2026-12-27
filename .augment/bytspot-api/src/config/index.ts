@@ -103,6 +103,9 @@ const envSchema = z.object({
   PAYOUT_ALERT_EMAIL:     z.string().default(''),
   ADMIN_PASSWORD:         z.string().default(''),
   ADMIN_USER_IDS:         z.string().default(''),
+  // Admin asks for an emailed code after the password. "off" is only for when
+  // email is down and an admin would otherwise be locked out.
+  ADMIN_SIGNIN_CODE:      z.enum(['on', 'off']).default('on'),
   ADMIN_BOOTSTRAP_EMAILS: z.string().default(''),
   // Inbox told about every new member report, so reports are acted on within
   // 24 hours without someone watching the admin console.
@@ -275,6 +278,7 @@ export const config = {
   resendApiKey: env.RESEND_API_KEY,
   adminPassword: env.ADMIN_PASSWORD,
   adminUserIds: env.ADMIN_USER_IDS,
+  adminSigninCode: env.ADMIN_SIGNIN_CODE === 'on',
   adminBootstrapEmails: env.ADMIN_BOOTSTRAP_EMAILS,
   safetyAlertEmail: env.SAFETY_ALERT_EMAIL,
   vendorLeadEmail: env.VENDOR_LEAD_EMAIL || env.SAFETY_ALERT_EMAIL,
@@ -340,6 +344,7 @@ export function printConfigDiagnostics(): void {
   check(config.mobilityAggregatorMode === 'live' && config.mobilityAggregatorBaseUrl && config.mobilityAggregatorApiKey ? 'ok' : '', 'Mobility aggregator', 'premium rides will use Uber/Lyft handoff only');
   check(config.adminPassword, 'Admin password', 'invite gating disabled — all signups allowed');
   check(config.adminUserIds, 'Admin allowlist', 'no one can reach admin surfaces');
+  check(config.adminSigninCode ? 'on' : '', 'Admin sign-in code', 'Admin opens with a password alone');
   check(config.safetyAlertEmail, 'Safety alert inbox', 'new reports are not emailed to anyone');
   if (config.adminUserIds.includes('@')) {
     // auth.signup is public and unverified, so an email-keyed allowlist would

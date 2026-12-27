@@ -102,7 +102,7 @@ test('only the two documented groups exist', () => {
 // ─── Admin Places and Vendors ────────────────────────────────────────────────
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
-const adminCaller = () => createCallerFactory(appRouter)({ user: { userId: 'usr_admin', email: 'ops@bytspot.com' }, clientRateLimitKey: 'test-admin' });
+const adminCaller = () => createCallerFactory(appRouter)({ user: { userId: 'usr_admin', email: 'ops@bytspot.com', adminVerified: true }, clientRateLimitKey: 'test-admin' });
 const guestCaller = () => createCallerFactory(appRouter)({ user: { userId: 'usr_guest', email: 'guest@bytspot.com' }, clientRateLimitKey: 'test-admin-guest' });
 
 async function withAdmin<T>(run: () => Promise<T>): Promise<T> {

@@ -172,6 +172,33 @@ export async function sendVendorSignInCode(to: string, code: string, ttlMins: nu
   });
 }
 
+/** The code Admin asks for after the password. Thrown on failure, like the vendor code: it is the only way in. */
+export async function sendAdminSignInCode(to: string, code: string, ttlMins: number): Promise<void> {
+  const resend = getResend();
+  if (!resend) throw new Error('RESEND_API_KEY is not configured; cannot send an Admin sign-in code');
+
+  const { error } = await resend.emails.send({
+    from: FROM,
+    to,
+    subject: `${code} is your Bytspot Admin code`,
+    html: `
+      <div style="font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif; max-width: 480px; margin: 0 auto; background: #0d0d0d; color: #fff; border-radius: 16px; padding: 32px;">
+        <h1 style="font-size: 22px; font-weight: 700; margin: 0 0 8px;">Sign in to Bytspot Admin</h1>
+        <p style="color: #aaa; font-size: 16px; line-height: 1.5; margin: 0 0 24px;">
+          Enter this code to open Admin. It expires in ${ttlMins} minutes. Never share it.
+        </p>
+        <div style="font-size: 34px; font-weight: 700; letter-spacing: 8px; padding: 18px 0; text-align: center; background: #161616; border-radius: 12px;">
+          ${code}
+        </div>
+        <p style="color: #aaa; font-size: 14px; line-height: 1.5; margin-top: 32px;">
+          If this wasn't you, someone knows your Bytspot password. Change it now with "Forgot password?" in the app.
+        </p>
+      </div>
+    `,
+  });
+  if (error) throw new Error(`Admin sign-in code was not sent: ${error.message}`);
+}
+
 /**
  * A member email verification code. Thrown on failure for the same reason as
  * the vendor code: the app is waiting for this email, so a swallowed failure

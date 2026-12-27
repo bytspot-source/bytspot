@@ -17,7 +17,7 @@ const review = db.review as any;
 const sale = db.privateSale as any;
 
 const as = (userId: string): Context => ({
-  user: { userId, email: `${userId}@bytspot.com` },
+  user: { userId, email: `${userId}@bytspot.com`, adminVerified: true },
   clientRateLimitKey: `test-safety-${userId}`,
 });
 const member = (id = 'me') => createCaller(as(id));

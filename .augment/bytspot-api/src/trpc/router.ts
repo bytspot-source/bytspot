@@ -79,7 +79,8 @@ import {
   removeExtraEmail,
   takePendingEmail,
 } from '../services/accountEmails';
-import { assertBytspotAdmin, auditAdminAction } from '../services/adminRbac';
+import { assertBytspotAdmin, assertMayMoveAccountEmail, auditAdminAction } from '../services/adminRbac';
+import { adminSessionRouter } from './adminSessionRouter';
 import { publicStats } from '../lib/publicStats';
 import { applyDeletionPolicyOnSignIn, signOutSessionsIssuedBefore } from '../services/accountDeletion';
 import { issueRefreshToken, revokeFamily, rotateRefreshToken, signOutEverywhere, signOutToken, spendRefreshToken } from '../vendor/refreshTokens';
@@ -771,6 +772,7 @@ const authRouter = router({
     .use(rateLimitMiddleware({ windowMs: 60_000, max: 3, label: 'auth:add-email' }))
     .input(z.object({ email: z.string().email().max(255), makeAccountEmail: z.boolean().optional() }))
     .mutation(async ({ ctx, input }) => {
+      if (input.makeAccountEmail) assertMayMoveAccountEmail(ctx.user);
       const email = normalizeEmail(input.email);
       const verdict = await extraEmailRefusal(ctx.user.userId, email);
       if (verdict && 'refusal' in verdict) throw verdict.refusal;
@@ -821,6 +823,7 @@ const authRouter = router({
       }
       const pending = await takePendingEmail(input.challengeId);
       if (!pending) throw expired();
+      if (pending.makeAccountEmail) assertMayMoveAccountEmail(ctx.user);
 
       await addExtraEmail(ctx.user.userId, pending.email);
       if (pending.makeAccountEmail) {
@@ -845,6 +848,7 @@ const authRouter = router({
     .use(rateLimitMiddleware({ windowMs: 60_000, max: 5, label: 'auth:make-account-email' }))
     .input(z.object({ email: z.string().email().max(255) }))
     .mutation(async ({ ctx, input }) => {
+      assertMayMoveAccountEmail(ctx.user);
       const change = await makeAccountEmail(ctx.user.userId, input.email);
       if (change.previous !== change.current) {
         notifyAccountEmailChanged(change);
@@ -1712,6 +1716,7 @@ const providersRouter = router({
  * ── Admin sub-router ────────────────────────────────────
  */
 const adminRouter = router({
+  session: adminSessionRouter,
   places: adminPlacesRouter,
   vendors: adminVendorsRouter,
   hostBands: adminHostBandsRouter,

@@ -17,7 +17,7 @@ const version = '2026-10-17T12:00:00.000Z';
 const review = { dishId: 'dish', approve: true, expectedUpdatedAt: version, expectedMediaUpdatedAt: version, expectedVenueId: 'venue' };
 let previousAdmins: string, previousRedis: typeof config.redisUrl, writes: any[], row: any, location: any, venue: any, changed: number;
 const caller = (userId = 'menu-admin') => adminVendorsRouter.createCaller({
-  user: { userId, email: `${userId}@example.test` }, clientRateLimitKey: `menu-${userId}`,
+  user: { userId, email: `${userId}@example.test`, adminVerified: true }, clientRateLimitKey: `menu-${userId}`,
 });
 beforeEach(() => {
   previousAdmins = config.adminUserIds;
@@ -175,7 +175,7 @@ test('vendor decisions enforce admin identity before touching a business', async
 });
 
 test('admin assigns a band range to a host by their account email, and nobody else can', async () => {
-  const hostBands = (userId = 'menu-admin') => adminHostBandsRouter.createCaller({ user: { userId, email: `${userId}@example.test` }, clientRateLimitKey: `bands-${userId}` });
+  const hostBands = (userId = 'menu-admin') => adminHostBandsRouter.createCaller({ user: { userId, email: `${userId}@example.test`, adminVerified: true }, clientRateLimitKey: `bands-${userId}` });
   const range = { email: '  Host@Example.TEST ', from: 'BYT424-0301', to: 'BYT424-0302' };
   let lookedUp: any;
   stubModel(db.user, 'findFirst', async ({ where }: any) => { lookedUp = where; return where.email === 'host@example.test' ? { id: 'host-1', email: where.email } : null; });

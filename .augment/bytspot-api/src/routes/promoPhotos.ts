@@ -3,7 +3,7 @@ import { z } from 'zod';
 import { db } from '../lib/db';
 import { captureError } from '../lib/observability';
 import { requireAuth } from '../middleware/auth';
-import { adminGroupFor, auditAdminAction } from '../services/adminRbac';
+import { auditAdminAction, verifiedAdminGroup } from '../services/adminRbac';
 import { promoPhotoUrl } from '../services/venuePromos';
 import { MEDIA_REFUSALS, mediaHttpStatus, parseVendorMediaDataUri } from '../vendor/media';
 import {
@@ -16,7 +16,7 @@ const router = Router();
 const uploadBody = z.object({ dataUri: z.string().min(32).max(4_000_000) });
 
 export async function handlePromoPhotoUpload(req: Request, res: Response) {
-  const group = adminGroupFor(req.user?.userId);
+  const group = verifiedAdminGroup(req.user);
   if (!group) return void res.status(403).json({ error: 'Admin group membership required' });
   try {
     const promo = await db.venuePromo.findUnique({

@@ -171,7 +171,7 @@ test('private revision preview requires an admin or an active vendor seat with l
   });
   replace(config, 'adminUserIds', 'preview-admin:BYTSPOT_ADMIN');
   const vendorAuth = `Bearer ${signVendorAccessToken({ userId: 'vendor-user', email: 'vendor@example.test' })}`;
-  const adminAuth = `Bearer ${jwt.sign({ userId: 'preview-admin', email: 'admin@example.test' }, config.jwtSecret)}`;
+  const adminAuth = `Bearer ${jwt.sign({ userId: 'preview-admin', email: 'admin@example.test', adminVerified: true }, config.jwtSecret)}`;
   for (const status of ['pending', 'rejected']) {
     row.reviewStatus = status;
     assert.equal((await preview()).status, 404);
@@ -285,7 +285,7 @@ test('a signed-in vendor gets stored photo bytes, never a cross-origin redirect'
 
 test('a Bytspot admin previews a pending stored photo from the API, with no vendor seat and no redirect', async () => {
   replace(config, 'adminUserIds', 'preview-admin:BYTSPOT_ADMIN');
-  const admin = `Bearer ${jwt.sign({ userId: 'preview-admin', email: 'admin@example.test' }, config.jwtSecret)}`;
+  const admin = `Bearer ${jwt.sign({ userId: 'preview-admin', email: 'admin@example.test', adminVerified: true }, config.jwtSecret)}`;
   const out = await photo(storedCover('pending'), admin, false);
   assert.equal(out.status, 200);
   assert.equal(out.location, undefined);

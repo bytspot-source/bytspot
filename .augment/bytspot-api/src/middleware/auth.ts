@@ -7,6 +7,8 @@ import { config } from '../config';
 export interface AuthPayload {
   userId: string;
   email: string;
+  /** Set only by admin.session.verify, once an admin has entered the emailed code. */
+  adminVerified?: boolean;
   /** Issued-at, in seconds. Set by jsonwebtoken on every token it signs. */
   iat?: number;
 }

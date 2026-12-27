@@ -79,7 +79,8 @@ import {
   removeExtraEmail,
   takePendingEmail,
 } from '../services/accountEmails';
-import { assertBytspotAdmin, auditAdminAction } from '../services/adminRbac';
+import { adminGroupFor, assertBytspotAdmin, auditAdminAction } from '../services/adminRbac';
+import { adminSessionRouter } from './adminSessionRouter';
 import { publicStats } from '../lib/publicStats';
 import { applyDeletionPolicyOnSignIn, signOutSessionsIssuedBefore } from '../services/accountDeletion';
 import { issueRefreshToken, revokeFamily, rotateRefreshToken, signOutEverywhere, signOutToken, spendRefreshToken } from '../vendor/refreshTokens';
@@ -845,6 +846,8 @@ const authRouter = router({
     .use(rateLimitMiddleware({ windowMs: 60_000, max: 5, label: 'auth:make-account-email' }))
     .input(z.object({ email: z.string().email().max(255) }))
     .mutation(async ({ ctx, input }) => {
+      // The Admin code goes to the account email, so a stolen password must not be able to move it.
+      if (adminGroupFor(ctx.user.userId)) assertBytspotAdmin(ctx.user);
       const change = await makeAccountEmail(ctx.user.userId, input.email);
       if (change.previous !== change.current) {
         notifyAccountEmailChanged(change);
@@ -1712,6 +1715,7 @@ const providersRouter = router({
  * ── Admin sub-router ────────────────────────────────────
  */
 const adminRouter = router({
+  session: adminSessionRouter,
   places: adminPlacesRouter,
   vendors: adminVendorsRouter,
   hostBands: adminHostBandsRouter,

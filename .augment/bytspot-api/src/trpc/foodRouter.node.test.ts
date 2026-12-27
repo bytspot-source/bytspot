@@ -17,7 +17,7 @@ const saved = {
 };
 const call = createCallerFactory(appRouter);
 const guest = () => call({ user: null, clientRateLimitKey: 'food-guest' } as Context);
-const as = (userId: string) => call({ user: { userId, email: `${userId}@example.test` }, clientRateLimitKey: 'food-admin' } as Context);
+const as = (userId: string) => call({ user: { userId, email: `${userId}@example.test`, adminVerified: true }, clientRateLimitKey: 'food-admin' } as Context);
 let adminId: string;
 let previousAdmins: string;
 

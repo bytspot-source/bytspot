@@ -86,19 +86,37 @@ test('activities are soonest first, each show once, with nothing over, far away 
   ]);
   const { activities } = (await openPlate(CODE, now))!;
   assert.deepEqual(activities.map((a) => [a.id, a.moreDates]), [['p1', 0], ['tm:a', 1], ['p2', 0]]);
-  assert.deepEqual(activities.map((a) => a.groups), [['events', 'drinks'], ['events'], ['eat', 'drinks']]);
+  assert.deepEqual(activities.map((a) => a.groups), [['events', 'drinks', 'night'], ['events', 'night'], ['eat', 'drinks', 'night']]);
   assert.equal(activities[0].photoUrl?.endsWith('/media/promo/ph1'), true);
   assert.deepEqual(activities[1].action, { label: 'Get tickets', url: 'https://www.ticketmaster.com/a' });
   assert.equal(activities[1].kind, 'comedy');
   assert.deepEqual([activities[1].miles, activities[1].minutes, activities[1].mode], [0.8, 5, 'drive']);
 });
 
-test('an activity is under what it is and the kind of place it is at', async () => {
-  const under = async (kind: string, category: string) => { promo.findMany = async () => [posted({ kind, venue: { ...bar, category } })]; return (await openPlate(CODE, now))!.activities[0].groups; };
-  assert.deepEqual(await under('live_music', 'restaurant'), ['events', 'eat']);
-  assert.deepEqual(await under('event', 'museum'), ['events', 'day']);
-  assert.deepEqual(await under('dj', 'club'), ['events', 'drinks']);
-  assert.deepEqual(await under('food', 'hotel'), ['eat']);
+test('an activity is under what it is, the kind of place it is at, and day or night by when it starts', async () => {
+  const under = async (kind: string, category: string, startsAt = at(1)) => {
+    promo.findMany = async () => [posted({ kind, startsAt, endsAt: new Date(startsAt.getTime() + 3_600_000), venue: { ...bar, category } })];
+    return (await openPlate(CODE, new Date(startsAt.getTime() - 60_000)))!.activities[0].groups;
+  };
+  assert.deepEqual(await under('live_music', 'restaurant'), ['events', 'eat', 'night']);
+  assert.deepEqual(await under('event', 'museum'), ['events', 'night'], 'a late opening is for tonight, though a museum is a day spot');
+  assert.deepEqual(await under('dj', 'club'), ['events', 'drinks', 'night']);
+  assert.deepEqual(await under('food', 'hotel'), ['eat', 'night']);
+  assert.deepEqual(await under('food', 'bar', new Date('2026-12-29T16:00:00Z')), ['eat', 'drinks', 'day'], 'brunch at a bar is for the day');
+  // 4:59 and 5 PM, then 4:59 and 5 AM, on the stay's clock in winter and in summer.
+  for (const [time, part] of [['2026-12-29T21:59:00Z', 'day'], ['2026-12-29T22:00:00Z', 'night'], ['2026-12-30T09:59:00Z', 'night'], ['2026-12-30T10:00:00Z', 'day'],
+    ['2027-07-10T20:59:00Z', 'day'], ['2027-07-10T21:00:00Z', 'night']]) assert.equal((await under('event', 'hotel', new Date(time))).at(-1), part, time);
+});
+
+test('a matinee doesn\'t hide tonight\'s performance, and an unlisted time is neither day nor night', async () => {
+  const morning = new Date('2026-12-28T15:00:00Z');
+  ticketmaster([
+    ticket('matinee', 'The Nutcracker', -4), ticket('evening', 'The Nutcracker', 1.5), ticket('tomorrow', 'The Nutcracker', 25.5),
+    ticket('tba', 'Mystery Guest', 2, { dates: { start: { dateTime: at(2).toISOString(), timeTBA: true }, timezone: 'America/New_York' } }),
+    ticket('known', 'Mystery Guest', 27),
+  ]);
+  const { activities } = (await openPlate(CODE, morning))!;
+  assert.deepEqual(activities.map((a) => [a.id, a.groups, a.moreDates]), [['tm:matinee', ['events', 'day'], 0], ['tm:evening', ['events', 'night'], 1], ['tm:tba', ['events'], 0], ['tm:known', ['events', 'night'], 0]]);
 });
 
 test('every venue is reachable with 200 of them, and of two that start together the nearer leads', async () => {
@@ -142,7 +160,7 @@ test('places are nearest first, one per name, and show only a photo Bytspot may 
   assert.deepEqual(places.map((p) => p.photoUrl), [null, null, 'https://photos.example.com/ours.jpg']);
   assert.deepEqual(places[0].action, { label: 'Book on Resy', url: 'https://resy.com/cities/atlanta-ga/venues/lazy-betty' });
   assert.deepEqual([places[0].miles, places[0].minutes, places[0].mode], [0.1, 4, 'walk']);
-  assert.deepEqual(places[1].groups, ['eat', 'day']);
+  assert.deepEqual(places.map((p) => p.groups), [['eat'], ['eat', 'day'], ['drinks', 'night']]);
   for (const left of ['hotel', 'lodging', 'parking', 'transport', 'celebration', 'service']) assert.equal(where.category.in.includes(left), false, left);
   assert.equal(where.discoverable, true);
   assert.equal(where.onlineOnly, false);

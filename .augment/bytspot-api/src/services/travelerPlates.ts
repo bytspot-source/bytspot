@@ -4,6 +4,7 @@ import { z } from 'zod';
 import { distanceMeters, METERS_PER_MILE, travelModeFor } from '../bytt-si/core/geo';
 import { db } from '../lib/db';
 import type { ListedCategory } from '../trpc/adminPlacesRouter';
+import { zoneOffsetMinutes } from '../vendor/availability';
 import { eventWindow } from './conciergeEvents';
 import { ticketmasterEvents } from './conciergeEventSources';
 import { eventCategory, NOT_AN_EVENT, plainName, withoutRepeats } from './eventListings';
@@ -87,15 +88,27 @@ export async function notePlate(code: string, event: 'scan' | 'tap', now: Date =
 // ─── What is near ───────────────────────────────────────────────────
 
 /** The page's filters. Something can be under more than one. */
-export type PlateGroup = 'eat' | 'drinks' | 'events' | 'day';
+export type PlateGroup = 'eat' | 'drinks' | 'events' | 'day' | 'night';
 
 /** The listed categories a traveler can walk into. Stays, parking, party halls and services are left out. */
 const CATEGORY_GROUPS: Partial<Record<ListedCategory, PlateGroup[]>> = {
   restaurant: ['eat'], cafe: ['eat'], coffee: ['eat'], market: ['eat', 'day'],
-  bar: ['drinks'], club: ['drinks', 'events'],
-  music: ['events'], entertainment: ['events'], event: ['events'],
+  bar: ['drinks', 'night'], club: ['drinks', 'events', 'night'],
+  music: ['events', 'night'], entertainment: ['events', 'night'], event: ['events'],
   attraction: ['day'], museum: ['day'], tour: ['day'], park: ['day'], outdoor: ['day'], sports: ['day'], retail: ['day'],
 };
+
+/** Day until 5 PM and night until 5 AM, by the clock at the stay. */
+function dayOrNight(startsAt: Date, zone: string): PlateGroup {
+  const hour = new Date(startsAt.getTime() + zoneOffsetMinutes(startsAt, zone) * 60_000).getUTCHours();
+  return hour >= 5 && hour < 17 ? 'day' : 'night';
+}
+
+/** An activity is under what it is, the kind of place it is at, and day or night by when it starts: a late opening at a museum is for tonight. */
+function activityGroups(what: 'eat' | 'events', category: string | null, startsAt: Date | null, zone: string): PlateGroup[] {
+  const place = (CATEGORY_GROUPS[category as ListedCategory] ?? []).filter((group) => group !== 'day' && group !== 'night');
+  return [...new Set<PlateGroup>([what, ...place, ...(startsAt ? [dayOrNight(startsAt, zone)] : [])])];
+}
 
 /** Straight-line miles, and the minutes to walk or drive them by street. Always shown as an estimate. */
 function travelFrom(from: Point, to: Point) {
@@ -106,7 +119,7 @@ function travelFrom(from: Point, to: Point) {
   return { miles: Math.round((meters / METERS_PER_MILE) * 10) / 10, minutes: Math.max(1, Math.ceil(byStreet / (mode === 'walk' ? 80 : 400))), mode };
 }
 
-/** Venue promos and ticketed events in the next week, soonest first and then nearest, each show once. */
+/** Venue promos and ticketed events in the next week, soonest first and then nearest. A show is there once, or once by day and once by night. */
 async function activitiesNear(at: Point, zone: string, now: Date) {
   const window = eventWindow({ when: 'this_week', holiday: null }, now, zone);
   const [promos, ticketed] = await Promise.all([
@@ -119,8 +132,7 @@ async function activitiesNear(at: Point, zone: string, now: Date) {
     venueName: promo.venue.name, address: promo.venue.address as string | null, lat: promo.venue.lat, lng: promo.venue.lng,
     startsAt: promo.startsAt, endsAt: promo.endsAt as string | null, timeKnown: true, timeZone: promo.timeZone,
     price: null as string | null, photoUrl: promo.photoUrl, action: promo.action && { label: promo.action.label, url: promo.action.url },
-    // Under what it is and the kind of place it is at: jazz at a restaurant, a late opening at a museum.
-    groups: [...new Set<PlateGroup>([promo.kind === 'food' ? 'eat' : 'events', ...(CATEGORY_GROUPS[promo.venue.category as ListedCategory] ?? [])])],
+    groups: activityGroups(promo.kind === 'food' ? 'eat' : 'events', promo.venue.category, new Date(promo.startsAt), zone),
   }));
   const listed = ticketed.flatMap((event) => {
     if (event.lat === null || event.lng === null || !event.venueName || event.startsAt <= now || NOT_AN_EVENT.test(event.title)) return [];
@@ -129,7 +141,7 @@ async function activitiesNear(at: Point, zone: string, now: Date) {
       venueName: event.venueName, address: event.address, lat: event.lat, lng: event.lng,
       startsAt: event.startsAt.toISOString(), endsAt: null, timeKnown: event.timeKnown, timeZone: event.timeZone ?? zone,
       price: event.price, photoUrl: event.imageUrl, action: event.url ? { label: 'Get tickets', url: event.url } : null,
-      groups: ['events'] as PlateGroup[],
+      groups: activityGroups('events', null, event.timeKnown ? event.startsAt : null, zone),
     }];
   });
   const soonest = [...posted, ...listed].map((activity) => ({ ...activity, ...travelFrom(at, activity) }))
@@ -137,7 +149,7 @@ async function activitiesNear(at: Point, zone: string, now: Date) {
     .sort((a, b) => a.startsAt.localeCompare(b.startsAt) || a.miles - b.miles);
   const shows = new Map<string, (typeof soonest)[number] & { moreDates: number }>();
   for (const activity of withoutRepeats(soonest, ({ title, venueName, startsAt }) => ({ title, venue: venueName, start: startsAt }))) {
-    const show = `${plainName(activity.title)}|${plainName(activity.venueName)}`;
+    const show = `${plainName(activity.title)}|${plainName(activity.venueName)}|${activity.groups.find((group) => group === 'day' || group === 'night')}`;
     const first = shows.get(show);
     if (first) first.moreDates += 1;
     else shows.set(show, { ...activity, moreDates: 0 });

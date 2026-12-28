@@ -1597,6 +1597,7 @@ model VendorSeller {
   bands         VendorBand[]
   bandVisits    VendorBandVisit[]
   tickets       VendorTicket[]
+  activities    VenuePromo[]
 
   @@index([state])
   @@map("vendor_sellers")
@@ -2706,28 +2707,37 @@ model FoodCallTap {
 model VenuePromo {
   id              String   @id @default(cuid())
   venueId         String   @map("venue_id")
-  /// "dj", "live_music", "food", "game_night" or "theme_night".
+  /// The business that posted it, or null for the Bytspot team's own.
+  sellerId        String?  @map("seller_id")
+  /// "dj", "live_music", "food", "game_night", "theme_night" or "event".
   kind            String
   title           String
   details         String?
   startsAt        DateTime @map("starts_at")
   endsAt          DateTime @map("ends_at")
+  /// Set when it is on again every week at the same time: when the last one ends.
+  repeatsUntil    DateTime? @map("repeats_until")
   /// "none", "rsvp", "tickets" or "table". A table uses the venue's own booking link.
   action          String   @default("none")
   actionUrl       String?  @map("action_url")
-  /// "draft", "live", "paused", or "removed" once an admin clears an ended promo.
+  /// "draft", "live" or "paused"; "pending" while a venue's waits for approval and "rejected" if Bytspot
+  /// turned it down; "removed" once the venue takes it down or an admin clears an ended one.
   state           String   @default("draft")
+  /// Why it was turned down. The venue sees it.
+  reviewNote      String?  @map("review_note")
   createdByUserId String   @map("created_by_user_id")
   createdAt       DateTime @default(now()) @map("created_at")
   updatedAt       DateTime @updatedAt @map("updated_at")
 
   venue  Venue             @relation(fields: [venueId], references: [id], onDelete: Cascade)
+  seller VendorSeller?     @relation(fields: [sellerId], references: [id], onDelete: Cascade)
   photo  VenuePromoPhoto?
   events VenuePromoEvent[]
   plays  TvPlay[]
 
   @@index([state, endsAt])
   @@index([venueId, endsAt])
+  @@index([sellerId])
   @@map("venue_promos")
 }
 

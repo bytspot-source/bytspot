@@ -93,6 +93,14 @@ test('activities are soonest first, each show once, with nothing over, far away 
   assert.deepEqual([activities[1].miles, activities[1].minutes, activities[1].mode], [0.8, 5, 'drive']);
 });
 
+test('an activity is under what it is and the kind of place it is at', async () => {
+  const under = async (kind: string, category: string) => { promo.findMany = async () => [posted({ kind, venue: { ...bar, category } })]; return (await openPlate(CODE, now))!.activities[0].groups; };
+  assert.deepEqual(await under('live_music', 'restaurant'), ['events', 'eat']);
+  assert.deepEqual(await under('event', 'museum'), ['events', 'day']);
+  assert.deepEqual(await under('dj', 'club'), ['events', 'drinks']);
+  assert.deepEqual(await under('food', 'hotel'), ['eat']);
+});
+
 test('every venue is reachable with 200 of them, and of two that start together the nearer leads', async () => {
   let take = 0;
   const many = Array.from({ length: 200 }, (_, i) => posted({ id: `p${i}`, title: `Night ${i}`, startsAt: at(1), venue: { ...bar, id: `v${i}`, name: `Bar ${i}`, lat: 33.88 - i * 0.0004 } }));
@@ -111,7 +119,7 @@ test('only live promos at open, listed places near the plate are read', async ()
   promo.findMany = async (args: any) => { where = args.where; return []; };
   await openPlate(CODE, now);
   assert.equal(where.state, 'live');
-  assert.deepEqual(where.endsAt, { gt: now });
+  assert.deepEqual(where.AND[0], { OR: [{ endsAt: { gt: now } }, { repeatsUntil: { gt: now } }] });
   assert.equal(where.venue.discoverable, true);
   assert.equal(where.venue.onlineOnly, false);
   assert.ok(where.venue.AND[0].lat.gte < midtown.lat && where.venue.AND[0].lat.lte > midtown.lat);

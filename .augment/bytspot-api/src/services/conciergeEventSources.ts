@@ -109,12 +109,13 @@ export async function nearbyPartyEvents(near: Point, userId: string): Promise<Ev
   }));
 }
 
-export async function promoEvents(window: EventWindow, now: Date): Promise<EventCandidate[]> {
-  return (await promosBetween(window.endsAt, now)).map((promo) => ({
+/** Read as of the window's start, so "next weekend" gets a weekly night's next one and nothing that is over by then. */
+export async function promoEvents(window: EventWindow): Promise<EventCandidate[]> {
+  return (await promosBetween(window.endsAt, window.startsAt)).map((promo) => ({
     id: promo.id, source: 'bytspot_promo' as const, title: promo.title, venueName: promo.venue.name, address: promo.venue.address,
     lat: promo.venue.lat, lng: promo.venue.lng, startsAt: new Date(promo.startsAt), timeKnown: true, timeZone: promo.timeZone,
     price: null, imageUrl: promo.photoUrl, url: null,
-    tags: { dj: 'Music DJ', live_music: 'Music live music', food: 'Food', game_night: 'Game night', theme_night: 'Theme night' }[promo.kind] ?? '', family: false,
+    tags: { dj: 'Music DJ', live_music: 'Music live music', food: 'Food', game_night: 'Game night', theme_night: 'Theme night', event: 'Event' }[promo.kind] ?? '', family: false,
   }));
 }
 

@@ -17,7 +17,6 @@ export const ACTIVITY_MILES = 10;
 export const PLACE_MILES = 5;
 /** Room for a week from a few hundred venues: See all has to reach every one. */
 const LIST_LIMIT = 300;
-const PROMO_LIMIT = 1000;
 
 // No 0/O, 1/I/L, in case someone types it.
 const ALPHABET = 'ABCDEFGHJKMNPQRSTUVWXYZ23456789';
@@ -111,7 +110,7 @@ function travelFrom(from: Point, to: Point) {
 async function activitiesNear(at: Point, zone: string, now: Date) {
   const window = eventWindow({ when: 'this_week', holiday: null }, now, zone);
   const [promos, ticketed] = await Promise.all([
-    livePromos(window.endsAt, now, boundingBoxWhere(at.lat, at.lng, ACTIVITY_MILES), PROMO_LIMIT),
+    livePromos(window.endsAt, now, { area: boundingBoxWhere(at.lat, at.lng, ACTIVITY_MILES) }),
     // Promos and places still show when Ticketmaster is down.
     ticketmasterEvents(at, window, []).catch(() => []),
   ]);
@@ -120,7 +119,8 @@ async function activitiesNear(at: Point, zone: string, now: Date) {
     venueName: promo.venue.name, address: promo.venue.address as string | null, lat: promo.venue.lat, lng: promo.venue.lng,
     startsAt: promo.startsAt, endsAt: promo.endsAt as string | null, timeKnown: true, timeZone: promo.timeZone,
     price: null as string | null, photoUrl: promo.photoUrl, action: promo.action && { label: promo.action.label, url: promo.action.url },
-    groups: [promo.kind === 'food' ? 'eat' : 'events', ...(promo.venue.category === 'bar' || promo.venue.category === 'club' ? ['drinks'] : [])] as PlateGroup[],
+    // Under what it is and the kind of place it is at: jazz at a restaurant, a late opening at a museum.
+    groups: [...new Set<PlateGroup>([promo.kind === 'food' ? 'eat' : 'events', ...(CATEGORY_GROUPS[promo.venue.category as ListedCategory] ?? [])])],
   }));
   const listed = ticketed.flatMap((event) => {
     if (event.lat === null || event.lng === null || !event.venueName || event.startsAt <= now || NOT_AN_EVENT.test(event.title)) return [];

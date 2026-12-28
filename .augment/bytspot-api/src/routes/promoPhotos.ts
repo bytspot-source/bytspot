@@ -4,13 +4,11 @@ import { db } from '../lib/db';
 import { captureError } from '../lib/observability';
 import { requireAuth } from '../middleware/auth';
 import { auditAdminAction, verifiedAdminGroup } from '../services/adminRbac';
-import { promoPhotoUrl } from '../services/venuePromos';
+import { dropPromoPhoto, promoPhotoUrl, storePromoPhoto } from '../services/venuePromos';
 import { MEDIA_REFUSALS, mediaHttpStatus, parseVendorMediaDataUri } from '../vendor/media';
-import {
-  bytesFromRow, deleteVendorObject, nextMediaId, objectStoreConfigured, presignVendorGet, readVendorObject, writeVendorObject,
-} from '../vendor/mediaStore';
+import { bytesFromRow, objectStoreConfigured, presignVendorGet, readVendorObject } from '../vendor/mediaStore';
 
-/** The one photo on a promo. Only the Bytspot team uploads it. */
+/** The one photo on a promo. The Bytspot team uploads it here; a venue sends its own with the activity it posts. */
 const router = Router();
 
 const uploadBody = z.object({ dataUri: z.string().min(32).max(4_000_000) });
@@ -28,22 +26,16 @@ export async function handlePromoPhotoUpload(req: Request, res: Response) {
     const payload = parseVendorMediaDataUri('cover', parsed.data.dataUri);
     if (!payload.ok) return void res.status(mediaHttpStatus(payload.reason)).json({ error: 'Could not save', blockers: [MEDIA_REFUSALS[payload.reason]] });
 
-    // A new id each time, so a replaced photo is never served from a cache.
-    const id = nextMediaId();
-    const storageKey = objectStoreConfigured() ? `promo/${promo.id}/${id}` : null;
-    if (storageKey) await writeVendorObject({ key: storageKey, bytes: payload.bytes, mimeType: payload.mimeType });
-    const file = {
-      id, mimeType: payload.mimeType, bytes: storageKey ? null : Uint8Array.from(payload.bytes), byteSize: payload.bytes.length, storageKey,
-    };
+    const file = await storePromoPhoto(payload);
     try {
       await db.venuePromoPhoto.upsert({ where: { promoId: promo.id }, create: { ...file, promoId: promo.id }, update: file });
     } catch (err) {
-      if (storageKey) await deleteVendorObject(storageKey);
+      await dropPromoPhoto(file.storageKey);
       throw err;
     }
-    if (promo.photo?.storageKey) await deleteVendorObject(promo.photo.storageKey);
+    await dropPromoPhoto(promo.photo?.storageKey);
     auditAdminAction({ actorId: req.user!.userId, actorEmail: req.user!.email, group, action: 'admin.promos.photo', detail: { promoId: promo.id } });
-    res.status(201).json({ photoUrl: promoPhotoUrl(id) });
+    res.status(201).json({ photoUrl: promoPhotoUrl(file.id) });
   } catch (err) {
     captureError(err, { route: 'admin/promos/:id/photo' });
     res.status(500).json({ error: 'Internal error' });

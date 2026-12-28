@@ -47,6 +47,7 @@ import vendorBookingsRouter from './routes/vendorBookings';
 import vendorPatchesRouter from './routes/vendorPatches';
 import vendorBandsRouter from './routes/vendorBands';
 import vendorTicketsRouter from './routes/vendorTickets';
+import vendorActivitiesRouter from './routes/vendorActivities';
 
 import { startCrowdSimulator } from './services/crowdSimulator';
 import { backfillUserIdentityHashes, rekeyStoredContactHashes } from './services/userIdentityHashes';
@@ -76,6 +77,7 @@ app.use(
 app.use(partyStripeWebhookRouter);
 app.use('/vendor/locations', express.json({ limit: '11mb' }));
 app.use('/vendor/bookables', express.json({ limit: '11mb' }));
+app.use('/vendor/activities', express.json({ limit: '4mb' }));
 app.use('/admin/venues', express.json({ limit: '4mb' }));
 app.use('/admin/food', express.json({ limit: '4mb' }));
 app.use('/admin/promos', express.json({ limit: '4mb' }));
@@ -143,6 +145,7 @@ app.use(vendorBookingsRouter);
 app.use(vendorPatchesRouter);
 app.use(vendorBandsRouter);
 app.use(vendorTicketsRouter);
+app.use(vendorActivitiesRouter);
 
 // ─── 404 catch-all ───────────────────────────────────
 app.use((_req, res) => {

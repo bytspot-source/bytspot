@@ -104,14 +104,20 @@ export async function tonightPromos(now: Date = new Date()): Promise<GuestPromo[
 
 /** Promos on now or starting before `until`, soonest first, one for each venue. */
 export async function promosBetween(until: Date, now: Date = new Date()): Promise<GuestPromo[]> {
+  const seen = new Set<string>();
+  return (await livePromos(until, now)).filter(({ venue }) => !seen.has(venue.id) && seen.add(venue.id));
+}
+
+/** Promos on now or starting before `until`, soonest first, at the venues `where` allows. */
+export async function livePromos(until: Date, now: Date, where: Prisma.VenueWhereInput = {}, take = 200): Promise<GuestPromo[]> {
+  const visible = visiblePromoWhere(now);
   const rows = await db.venuePromo.findMany({
-    where: { ...visiblePromoWhere(now), startsAt: { lt: until } },
+    where: { ...visible, venue: { ...where, ...visible.venue }, startsAt: { lt: until } },
     select: GUEST_SELECT,
     orderBy: [{ startsAt: 'asc' }, { id: 'asc' }],
-    take: 200,
+    take,
   });
-  const seen = new Set<string>();
-  return rows.filter((row) => !seen.has(row.venue.id) && seen.add(row.venue.id)).map(guestPromo);
+  return rows.map(guestPromo);
 }
 
 export async function promoById(id: string, now: Date = new Date()): Promise<GuestPromo | null> {

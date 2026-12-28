@@ -18,6 +18,7 @@ import { capabilityForAccessMode } from '../services/bookableProjection';
 import { distanceMeters } from '../services/checkinProof';
 import { boundingBoxWhere } from '../services/geoBox';
 import { membershipTierRank, meetsRequiredMembershipTier } from '../lib/membershipTier';
+import { eventCategory, NOT_AN_EVENT, withoutRepeats } from '../services/eventListings';
 import { matchesMusicWindow, musicEntry, musicListing, musicWindowInput, musicWindowWhere } from '../services/partyMusic';
 
 const METERS_PER_MILE = 1609.344;
@@ -69,11 +70,8 @@ export function mapTmEvent(e: TmEvent) {
   const venue = e._embedded?.venues?.[0];
   const img = e.images?.find((i) => i.ratio === '16_9' && i.width >= 500) ?? e.images?.[0];
   const price = e.priceRanges?.[0];
-  const genre = e.classifications?.[0]?.genre?.name ?? e.classifications?.[0]?.segment?.name ?? 'event';
-  const categoryMap: Record<string, string> = {
-    Jazz: 'concert', Rock: 'concert', Pop: 'concert', 'Hip-Hop/Rap': 'concert', 'R&B': 'concert',
-    Comedy: 'comedy', Arts: 'art', Theatre: 'art', Sports: 'sports', Food: 'food',
-  };
+  const kind = e.classifications?.[0];
+  const category = eventCategory(`${kind?.segment?.name ?? ''} ${kind?.genre?.name ?? ''}`);
   return {
     id: e.id,
     title: e.name,
@@ -83,8 +81,8 @@ export function mapTmEvent(e: TmEvent) {
     ...(venueCoordinates(venue?.location) ?? { lat: null, lng: null }),
     date: e.dates?.start?.localDate ?? 'TBD',
     time: e.dates?.start?.localTime?.slice(0, 5) ?? 'TBD',
-    category: categoryMap[genre] ?? 'concert',
-    emoji: categoryEmoji(categoryMap[genre] ?? 'concert'),
+    category,
+    emoji: categoryEmoji(category),
     price: price ? (price.min === 0 ? 'Free' : `$${price.min}`) : 'See link',
     image: img?.url ?? 'https://images.unsplash.com/photo-1415201364774-f6f0bb35f28f?w=600',
     url: e.url,
@@ -121,15 +119,17 @@ export async function loadAtlantaEvents(
   if (!deps.apiKey) return { events: [], source: 'unavailable' };
   const apiKey = deps.apiKey;
 
-  const cacheKey = `events:atl:v2:${category ?? 'all'}:${limit}`;
+  const cacheKey = `events:atl:v3:${category ?? 'all'}:${limit}`;
   try {
     const events = await deps.cache(cacheKey, 900, async () => {
       const params = new URLSearchParams({
         apikey: apiKey,
         city: 'Atlanta',
         stateCode: 'GA',
-        size: String(limit),
+        // Some rows are dropped below, so ask for more than are returned.
+        size: String(limit * 2),
         sort: 'date,asc',
+        startDateTime: new Date().toISOString().replace(/\.\d{3}Z$/, 'Z'),
       });
       if (category) {
         const segmentMap: Record<string, string> = {
@@ -146,7 +146,8 @@ export async function loadAtlantaEvents(
       }
       const data = (await res.json()) as { _embedded?: { events?: TmEvent[] } };
       const raw: TmEvent[] = data._embedded?.events ?? [];
-      return raw.map(mapTmEvent);
+      const upcoming = raw.filter((event) => event.name && !NOT_AN_EVENT.test(event.name)).map(mapTmEvent);
+      return withoutRepeats(upcoming, (event) => ({ title: event.title, venue: event.venue, start: `${event.date} ${event.time}` })).slice(0, limit);
     });
     return { events, source: 'ticketmaster' };
   } catch (err) {

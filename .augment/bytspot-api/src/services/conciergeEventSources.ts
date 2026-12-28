@@ -3,6 +3,7 @@ import { config } from '../config';
 import { cached } from '../lib/redis';
 import { eventsRouter } from '../trpc/eventsRouter';
 import { EVENT_RADIUS_MILES, EVENT_READER_PROMPT, EVENT_WHENS, HOLIDAY_KEYS, type EventCandidate, type EventWindow } from './conciergeEvents';
+import { withoutRepeats } from './eventListings';
 import { promosBetween } from './venuePromos';
 
 type Point = { lat: number; lng: number };
@@ -92,7 +93,8 @@ export async function ticketmasterEvents(near: Point, window: EventWindow, searc
     throw new Error('Ticketmaster unavailable');
   }
   // Dates come back from the cache as text.
-  return [...new Map(pages.flat().map((event) => [event.id, { ...event, startsAt: new Date(event.startsAt) }])).values()];
+  const events = [...new Map(pages.flat().map((event) => [event.id, { ...event, startsAt: new Date(event.startsAt) }])).values()];
+  return withoutRepeats(events, (event) => ({ title: event.title, venue: event.venueName, start: event.startsAt.toISOString() }));
 }
 
 /** Parties this member may discover, by the same rules as events.nearby. A hidden place stays hidden. */

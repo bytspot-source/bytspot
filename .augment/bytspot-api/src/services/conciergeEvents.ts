@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import { LAUNCH_TIME_ZONE } from './areaTimeZone';
+import { NOT_AN_EVENT } from './eventListings';
 
 /**
  * Concierge's event reader: works out that a guest wants something that is ON
@@ -248,8 +249,6 @@ export function eventWhen(startsAt: Date, timeKnown: boolean, zone: string): str
 
 // ─── Matching ───────────────────────────────────────────────────────
 
-/** Listings that are not something to go to. */
-const NOT_AN_EVENT = /\b(?:season (?:pass|ticket)s?|parking|knightly pass|suite rental|gift cards?|add-?on|upgrade|membership|deposit|voucher|shuttle|vip package|tours?:)/i;
 const FOR_KIDS = /famil|children|kids?\b|disney|sesame|circus|on ice|nutcracker|santa|grinch|rudolph|christmas|puppet|bluey|paw patrol|cocomelon|globetrotters|monster jam|dinosaur|zoo|aquarium/i;
 const NOT_FOR_KIDS = /\b(?:21\+|18\+|adults? only|burlesque|drag|after dark|uncensored|r-rated)|comedy|comedian|night ?club|\bdj\b/i;
 

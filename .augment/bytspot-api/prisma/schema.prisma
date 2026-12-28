@@ -2800,3 +2800,28 @@ model TvPlay {
   @@index([screenId, startedAt])
   @@map("tv_plays")
 }
+
+/// A printed QR code at a guest's stay. Its link opens what is on nearby, with
+/// no sign-in. `area` is the only thing guests are told about where it is.
+model TravelerPlate {
+  id              String    @id @default(cuid())
+  code            String    @unique
+  /// Where the team put it, like "Peachtree Lofts, kitchen". Never sent to guests.
+  label           String
+  area            String
+  /// Rounded to about a block, so the distances shown can't lead back to a door.
+  lat             Float
+  lng             Float
+  timeZone        String    @map("time_zone")
+  /// Visits, not page loads.
+  scans           Int       @default(0)
+  lastScannedAt   DateTime? @map("last_scanned_at")
+  /// Taps on directions, tickets and booking links.
+  taps            Int       @default(0)
+  removedAt       DateTime? @map("removed_at")
+  createdByUserId String    @map("created_by_user_id")
+  createdAt       DateTime  @default(now()) @map("created_at")
+  updatedAt       DateTime  @updatedAt @map("updated_at")
+
+  @@map("traveler_plates")
+}

@@ -74,3 +74,25 @@ test('an empty Ticketmaster reply is real and empty, not unavailable', async () 
   const result = await loadAtlantaEvents({ limit: 20 }, { apiKey: 'test-key', cache: passThrough, fetch: reply(200, {}) });
   assert.deepEqual(result, { events: [], source: 'ticketmaster' });
 });
+
+test('the list starts now, names each kind, and leaves out repeats and passes', async () => {
+  const row = (id: string, name: string, kind: [string, string], venue = 'Fox Theatre') => ({
+    ...base, id, name, dates: { start: { localDate: '2026-12-28', localTime: '19:00:00' } },
+    classifications: [{ segment: { name: kind[0] }, genre: { name: kind[1] } }], _embedded: { venues: [{ name: venue }] },
+  });
+  let asked: URL | null = null;
+  const body = { _embedded: { events: [
+    row('1', 'John Oliver', ['Arts & Theatre', 'Comedy'], 'Fox Theatre - Atlanta'), row('2', 'John Oliver Live', ['Arts & Theatre', 'Comedy'], 'Fox Theatre Atlanta'),
+    row('3', 'Knightly Pass', ['Sports', 'Football']), row('4', 'Hawks vs. Bulls', ['Sports', 'Basketball'], 'State Farm Arena'), row('5', 'Late show', ['Music', 'Rock'], 'The Loft'),
+  ] } };
+  const before = Date.now();
+  const result = await loadAtlantaEvents({ limit: 2 }, {
+    apiKey: 'key', cache: passThrough,
+    fetch: (async (url: string) => { asked = new URL(url); return new Response(JSON.stringify(body), { status: 200 }); }) as unknown as typeof fetch,
+  });
+  assert.deepEqual(result.events.map((e) => [e.id, e.category]), [['1', 'comedy'], ['4', 'sports']]);
+  const params = asked!.searchParams;
+  assert.equal(params.get('size'), '4');
+  assert.match(params.get('startDateTime')!, /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ$/);
+  assert.ok(Math.abs(new Date(params.get('startDateTime')!).getTime() - before) < 5_000);
+});

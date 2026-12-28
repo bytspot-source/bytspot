@@ -230,7 +230,8 @@ export const config = {
     return env.JWT_SECRET;
   },
   jwtExpiresIn: env.JWT_EXPIRES_IN,
-  corsOrigins: env.CORS_ORIGINS.split(',').map((s) => s.trim()),
+  // The address on printed codes is always allowed, whatever the environment lists.
+  corsOrigins: env.CORS_ORIGINS.split(',').concat('https://go.bytspot.app').map((s) => s.trim()),
   stripeSecretKey: env.STRIPE_SECRET_KEY,
   stripeWebhookSecret: env.STRIPE_WEBHOOK_SECRET,
   stripeConnectWebhookSecret: env.STRIPE_CONNECT_WEBHOOK_SECRET,

@@ -2616,6 +2616,18 @@ model HomeTap {
   @@map("home_taps")
 }
 
+/// A tap on a Discover pill ("open") or on a card under it ("card"). Never who
+/// tapped or which place, to see which pills people use.
+model DiscoverTap {
+  id       String   @id @default(cuid())
+  rail     String
+  kind     String
+  tappedAt DateTime @default(now()) @map("tapped_at")
+
+  @@index([tappedAt])
+  @@map("discover_taps")
+}
+
 /// A browser opened a Plan or Party share page (the app not installed, or not
 /// opened). Link-preview bots are not counted. No visitor detail is kept.
 model ShareLinkView {

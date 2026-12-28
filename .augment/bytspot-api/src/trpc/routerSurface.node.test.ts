@@ -52,6 +52,8 @@ const PUBLIC_MUTATIONS = new Set([
   'inventory.openPatch',
   // A count of taps on a Home block; a guest browses Home before signing in. Block only, nothing about the person.
   'home.tap',
+  // The same for Discover: the pill only, nothing about the person or the place.
+  'discover.tap',
   // The number behind Call to order; a visitor may have no account. Counted, with nothing about the person.
   'food.callToOrder',
   // Counts of promos seen, opened and tapped; guests browse before signing in. Nothing about the person.

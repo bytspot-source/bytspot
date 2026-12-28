@@ -289,7 +289,7 @@ export function discoverConcierge(input: ConciergeInput, userId: string) {
     events: [
       (near, window, searches) => ticketmasterEvents(near, window, searches),
       (near) => nearbyPartyEvents(near, userId),
-      (_near, window, _searches, now) => promoEvents(window, now),
+      (_near, window) => promoEvents(window),
     ],
     readEvent: readEventWithAI,
     area: conciergePlanArea, travel: conciergeTravelOptions, timeZone: (point) => areaTimeZone(point) })(input);

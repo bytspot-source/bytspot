@@ -74,9 +74,12 @@ export interface DerivedSlot {
   minimumQuantity: number;
 }
 
-/** Minutes the zone is ahead of UTC at a given instant. */
-function zoneOffsetMinutes(instant: Date, timeZone: string): number {
-  const parts = new Intl.DateTimeFormat('en-US', {
+/** One formatter per zone, kept: making one costs ten times what using it does. */
+const zoneClocks = new Map<string, Intl.DateTimeFormat>();
+function zoneClock(timeZone: string): Intl.DateTimeFormat {
+  const kept = zoneClocks.get(timeZone);
+  if (kept) return kept;
+  const clock = new Intl.DateTimeFormat('en-US', {
     timeZone,
     hour12: false,
     year: 'numeric',
@@ -85,7 +88,14 @@ function zoneOffsetMinutes(instant: Date, timeZone: string): number {
     hour: '2-digit',
     minute: '2-digit',
     second: '2-digit',
-  }).formatToParts(instant);
+  });
+  zoneClocks.set(timeZone, clock);
+  return clock;
+}
+
+/** Minutes the zone is ahead of UTC at a given instant. */
+export function zoneOffsetMinutes(instant: Date, timeZone: string): number {
+  const parts = zoneClock(timeZone).formatToParts(instant);
 
   const read = (type: string): number => Number(parts.find((part) => part.type === type)?.value ?? '0');
   // Hour 24 is how this formatter spells midnight; Date.UTC would read it as

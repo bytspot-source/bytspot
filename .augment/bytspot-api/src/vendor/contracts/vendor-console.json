@@ -373,6 +373,14 @@
     ],
     "secondary": [
       {
+        "id": "activities",
+        "label": "Activities",
+        "icon": "megaphone.fill",
+        "standardOnly": true,
+        "requiresCapability": "SCHEDULE",
+        "requiresRoleCapability": "PUBLISH"
+      },
+      {
         "id": "scanner",
         "label": "Pass scanner",
         "icon": "qrcode.viewfinder",

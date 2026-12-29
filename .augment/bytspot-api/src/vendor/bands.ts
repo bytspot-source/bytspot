@@ -23,6 +23,7 @@ import {
   KEY_META_READ,
 } from './ntag424';
 import { itemKeys, parseSunCode, verifySun, type SunTap } from './sun';
+import { OPEN_WELCOME_PAGE } from './welcomePageAccess';
 
 /**
  * Bytspot bands, and the other NFC items that share their rules.
@@ -518,6 +519,34 @@ export async function acceptTap<T extends ChipRecord>(
   );
   if (count === 0) throw replay;
   return { ...item, sunUid: tap.uid, sunCounter: tap.counter, lastTapAt: now, securedAt: item.securedAt ?? now };
+}
+
+/**
+ * The welcome page of the place a tapped item is set up at, for the guest who
+ * tapped it. Item numbers run in order, so a number alone opens nothing: only
+ * a secured item's fresh code does. The same tap opens it again for a few
+ * minutes, because a page reload is not a copy.
+ */
+export async function welcomePageForTap(raw: string, now: Date = new Date()): Promise<{ code: string; title: string } | undefined> {
+  const serial = parseBandSerial(raw);
+  const { tap } = serial ? checkTap(serial, raw) : {};
+  if (!serial || !tap) return undefined;
+  const band = await db.vendorBand.findFirst({
+    where: { serial, state: 'active', securedAt: { not: null }, sunUid: tap.uid, location: { welcomePage: { is: OPEN_WELCOME_PAGE } } },
+    select: { id: true, sunCounter: true, lastTapAt: true, location: { select: { welcomePage: { select: { code: true, title: true } } } } },
+  });
+  const page = band?.location?.welcomePage;
+  if (!band || !page) return undefined;
+  const last = band.sunCounter ?? -1;
+  if (tap.counter < last) return undefined;
+  if (tap.counter === last) {
+    return band.lastTapAt && now.getTime() - band.lastTapAt.getTime() <= TAP_HOLD_MINUTES * 60_000 ? page : undefined;
+  }
+  await db.vendorBand.updateMany({
+    where: { id: band.id, state: 'active', sunUid: tap.uid, sunCounter: band.sunCounter },
+    data: { sunCounter: tap.counter, lastTapAt: now },
+  });
+  return page;
 }
 
 export interface MemberVisits {

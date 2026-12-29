@@ -5,6 +5,8 @@ import express from 'express';
 import helmet from 'helmet';
 import { db } from '../lib/db';
 import { signVendorAccessToken } from '../vendor/accessToken';
+import hostPayoutLandingRouter from './hostPayoutLanding';
+import vendorBandsRouter from './vendorBands';
 import vendorWelcomePagesRouter from './vendorWelcomePages';
 import welcomeLandingRouter from './welcomeLanding';
 
@@ -12,8 +14,9 @@ const page = db.vendorWelcomePage as any;
 const seat = db.vendorSeat as any;
 const location = db.vendorLocation as any;
 const venue = db.venue as any;
+const band = db.vendorBand as any;
 const raw = db as any;
-const saved = [page, seat, location, venue].map((model) => [model, {
+const saved = [page, seat, location, venue, band].map((model) => [model, {
   findMany: model.findMany, findFirst: model.findFirst, upsert: model.upsert, update: model.update,
 }] as const);
 const queryRaw = raw.$queryRaw;
@@ -29,11 +32,13 @@ const row = (over = {}) => ({
   location: { lat: 33.7866, lng: -84.3833 }, ...over,
 });
 
-let role: string; let sellerState: string; let upserted: any; let where: any; let views: number; let stored: any;
+let role: string; let sellerState: string; let approval: { approvedAt: Date | null; pausedAt: Date | null }; let upserted: any; let where: any; let views: number; let stored: any;
 
 beforeEach(() => {
+  approval = { approvedAt: null, pausedAt: null };
+  band.findMany = async () => [];
   role = 'owner'; sellerState = 'ACTIVE'; upserted = undefined; where = undefined; views = 0; stored = row();
-  seat.findMany = async () => [{ id: 'seat_1', userId: 'usr_1', sellerId: 'sel_1', role, state: 'ACTIVE', locationIds: [], bookableIds: [], seller: { id: 'sel_1', state: sellerState, approvedAt: null, locations: [] } }];
+  seat.findMany = async () => [{ id: 'seat_1', userId: 'usr_1', sellerId: 'sel_1', role, state: 'ACTIVE', locationIds: [], bookableIds: [], seller: { id: 'sel_1', state: sellerState, ...approval, locations: [] } }];
   location.findFirst = async (args: any) => (args.where.id === 'loc_1' && args.where.sellerId === 'sel_1' ? { id: 'loc_1' } : null);
   page.findMany = async (args: any) => { where = args.where; return [stored]; };
   page.findFirst = async (args: any) => { where = args.where; return stored; };
@@ -46,7 +51,7 @@ afterEach(() => { for (const [model, original] of saved) Object.assign(model, or
 
 async function call(path: string, body?: unknown, userAgent = IPHONE) {
   const app = express();
-  app.use(helmet(), express.json(), vendorWelcomePagesRouter, welcomeLandingRouter);
+  app.use(helmet(), express.json(), vendorWelcomePagesRouter, vendorBandsRouter, hostPayoutLandingRouter, welcomeLandingRouter);
   const server = app.listen(0);
   try {
     const res = await fetch(`http://127.0.0.1:${(server.address() as AddressInfo).port}${path}`, {
@@ -149,4 +154,33 @@ test('host text is escaped, empty sections are left out, and nearby failing keep
 test('a database failure is not reported as a missing page', async () => {
   page.findFirst = async () => { throw new Error('db down'); };
   assert.equal((await call('/welcome/ABCD2345')).status, 500);
+});
+
+test('an approved host sets up bands before payouts are on, and nobody else does', async () => {
+  const now = new Date();
+  for (const [who, state, seller, status] of [
+    ['owner', 'PENDING', { approvedAt: now, pausedAt: null }, 200], ['manager', 'DRAFT', { approvedAt: now, pausedAt: null }, 200],
+    ['owner', 'PENDING', { approvedAt: null, pausedAt: null }, 403], ['owner', 'PENDING', { approvedAt: now, pausedAt: now }, 403],
+    ['staff', 'PENDING', { approvedAt: now, pausedAt: null }, 403], ['owner', 'SUSPENDED', { approvedAt: now, pausedAt: null }, 403],
+    ['owner', 'ACTIVE', { approvedAt: null, pausedAt: null }, 200], ['door', 'ACTIVE', { approvedAt: now, pausedAt: null }, 403],
+  ] as const) {
+    role = who; sellerState = state; approval = seller;
+    assert.equal((await call('/vendor/bands')).status, status, `${who} at a ${state} business`);
+  }
+});
+
+test('a tapped item with no fresh code opens no page, in the app or in a browser', async () => {
+  band.findFirst = async () => { throw new Error('must not be looked up'); };
+  for (const link of ['https://bytspot.app/BYT424-0301', '', 42, 'x'.repeat(700)]) assert.equal((await call('/welcome/tag', { link })).status, 404);
+  const browser = await call('/welcome/tag/BYT424-0301');
+  assert.equal(browser.status, 404);
+  assert.match(browser.text, /Show it to staff/);
+});
+
+test('Stripe sends a host who started in the app back to the app', async () => {
+  for (const path of ['/payouts/business/return', '/payouts/business/refresh']) {
+    const { status, text } = await call(path);
+    assert.equal(status, 200);
+    assert.match(text, /href="bytspot:\/\/payouts\/business"/);
+  }
 });

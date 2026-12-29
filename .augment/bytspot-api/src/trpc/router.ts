@@ -105,6 +105,7 @@ import { ticketsRouter } from './ticketsRouter';
 import { adminPlacesRouter } from './adminPlacesRouter';
 import { adminGrowthRouter } from './adminGrowthRouter';
 import { pitchRouter } from './pitchRouter';
+import { discoverRouter } from './discoverRouter';
 import { homeRouter } from './homeRouter';
 import { adminVendorsRouter } from './adminVendorsRouter';
 import { adminHostBandsRouter } from './adminHostBandsRouter';
@@ -2033,6 +2034,7 @@ export const appRouter = router({
   payouts: payoutsRouter,
   payments: paymentsRouter,
   pitch: pitchRouter,
+  discover: discoverRouter,
   home: homeRouter,
   food: foodRouter,
   promos: promosRouter,

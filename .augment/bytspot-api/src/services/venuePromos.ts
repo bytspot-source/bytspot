@@ -13,7 +13,7 @@ import { tableBookingLinkFrom } from './tableBookingLinks';
 export const PROMO_KINDS = ['dj', 'live_music', 'food', 'game_night', 'theme_night', 'event'] as const;
 export const PROMO_ACTIONS = ['none', 'rsvp', 'tickets', 'table'] as const;
 export const PROMO_EVENTS = ['view', 'open', 'action'] as const;
-export const PROMO_SURFACES = ['home', 'map', 'link', 'tv'] as const;
+export const PROMO_SURFACES = ['home', 'map', 'discover', 'link', 'tv'] as const;
 export type PromoEvent = (typeof PROMO_EVENTS)[number];
 export type PromoSurface = (typeof PROMO_SURFACES)[number];
 

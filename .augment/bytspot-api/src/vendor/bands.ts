@@ -542,11 +542,14 @@ export async function welcomePageForTap(raw: string, now: Date = new Date()): Pr
   if (tap.counter === last) {
     return band.lastTapAt && now.getTime() - band.lastTapAt.getTime() <= TAP_HOLD_MINUTES * 60_000 ? page : undefined;
   }
-  await db.vendorBand.updateMany({
-    where: { id: band.id, state: 'active', sunUid: tap.uid, sunCounter: band.sunCounter },
+  const { count } = await db.vendorBand.updateMany({
+    where: { id: band.id, state: 'active', sunUid: tap.uid, OR: [{ sunCounter: null }, { sunCounter: { lt: tap.counter } }] },
     data: { sunCounter: tap.counter, lastTapAt: now },
   });
-  return page;
+  if (count) return page;
+  // Another request recorded a tap first. Only this same tap still opens the page.
+  const latest = await db.vendorBand.findUnique({ where: { id: band.id }, select: { state: true, sunCounter: true } });
+  return latest?.state === 'active' && latest.sunCounter === tap.counter ? page : undefined;
 }
 
 export interface MemberVisits {

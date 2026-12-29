@@ -112,7 +112,7 @@ welcomeLandingRouter.post('/welcome/tag', async (req, res) => {
 welcomeLandingRouter.get('/welcome/tag/:serial', async (req, res) => {
   try {
     const query = req.originalUrl.split('?')[1];
-    const page = await welcomePageForTap(`${req.params.serial}${query ? `?${query}` : ''}`);
+    const page = await welcomePageForTap(`https://bytspot.app/${encodeURIComponent(req.params.serial)}${query ? `?${query}` : ''}`);
     if (page) {
       res.setHeader('Cache-Control', 'no-store');
       return res.redirect(302, welcomePageUrl(page.code));

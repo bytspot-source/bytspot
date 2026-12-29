@@ -1,9 +1,12 @@
 import assert from 'node:assert/strict';
 import { createCipheriv, createDecipheriv, randomBytes } from 'node:crypto';
 import { crc32 } from 'node:zlib';
+import type { AddressInfo } from 'node:net';
 import { beforeEach, test } from 'node:test';
+import express from 'express';
 import { Prisma } from '@prisma/client';
 import { config } from '../config';
+import welcomeLandingRouter from '../routes/welcomeLanding';
 import { db } from '../lib/db';
 import {
   BandRangeRefused,
@@ -915,4 +918,36 @@ test('a tap opens the place\'s welcome page only with the item\'s own fresh code
   assert.equal(await welcomePageForTap(tapLink(5), new Date(now.getTime() + 6 * 60_000)), undefined);
   assert.equal(await welcomePageForTap(tapLink(4), now), undefined);
   assert.equal(await welcomePageForTap(tapLink(9, { uid: '04FFFFFFFFFFFF' }), now), undefined, 'another chip');
+});
+
+test('two taps at once never leave an accepted code unrecorded', async () => {
+  const page = { code: 'ABCD2345EFGH', title: 'Peach House' };
+  vendorBand.findFirst = async () => ({ id: 'band-1', sunCounter: 4, lastTapAt: null, location: { welcomePage: page } });
+  let guard: any;
+  let stored = { state: 'active', sunCounter: 7 };
+  vendorBand.updateMany = async ({ where }: any) => { guard = where.OR; return { count: 0 }; };
+  vendorBand.findUnique = async () => stored;
+  assert.equal(await welcomePageForTap(tapLink(6), now), undefined, 'a later tap was recorded first');
+  assert.deepEqual(guard, [{ sunCounter: null }, { sunCounter: { lt: 6 } }]);
+  assert.deepEqual(await welcomePageForTap(tapLink(7), now), page, 'the same tap, asked twice at once');
+  stored = { state: 'lost', sunCounter: 7 };
+  assert.equal(await welcomePageForTap(tapLink(7), now), undefined);
+});
+
+test('a real tap opens the page in a browser and in the app', async () => {
+  vendorBand.findFirst = async ({ where }: any) => (where.serial === 'BYT424-0301' && where.sunUid === CHIP
+    ? { id: 'band-1', sunCounter: 4, lastTapAt: null, location: { welcomePage: { code: 'ABCD2345EFGH', title: 'Peach House' } } } : null);
+  const server = express().use(express.json(), welcomeLandingRouter).listen(0);
+  const origin = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+  try {
+    const link = tapLink(5);
+    for (const path of ['BYT424-0301', 'BYT424-0301-G']) {
+      const browser = await fetch(`${origin}/welcome/tag/${path}?${link.split('?')[1]}`, { redirect: 'manual' });
+      assert.equal(browser.status, 302);
+      assert.equal(browser.headers.get('location'), 'https://api.bytspot.app/welcome/ABCD2345EFGH');
+    }
+    const app = await fetch(`${origin}/welcome/tag`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ link }) });
+    assert.deepEqual(await app.json(), { title: 'Peach House', url: 'https://api.bytspot.app/welcome/ABCD2345EFGH' });
+    assert.equal((await fetch(`${origin}/welcome/tag/BYT424-0302?${link.split('?')[1]}`, { redirect: 'manual' })).status, 404, 'another item');
+  } finally { server.close(); }
 });

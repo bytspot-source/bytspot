@@ -47,6 +47,8 @@ import vendorBookingsRouter from './routes/vendorBookings';
 import vendorPatchesRouter from './routes/vendorPatches';
 import vendorBandsRouter from './routes/vendorBands';
 import vendorTicketsRouter from './routes/vendorTickets';
+import vendorWelcomePagesRouter from './routes/vendorWelcomePages';
+import welcomeLandingRouter from './routes/welcomeLanding';
 import vendorActivitiesRouter from './routes/vendorActivities';
 
 import { startCrowdSimulator } from './services/crowdSimulator';
@@ -122,6 +124,7 @@ app.use(partyMediaRouter);
 app.use(partyLandingRouter);
 app.use(planLandingRouter);
 app.use(saleLandingRouter);
+app.use(welcomeLandingRouter);
 app.use(hostPayoutLandingRouter);
 app.use(paymentSetupLandingRouter);
 app.use(placesPhotoRouter);
@@ -145,6 +148,7 @@ app.use(vendorBookingsRouter);
 app.use(vendorPatchesRouter);
 app.use(vendorBandsRouter);
 app.use(vendorTicketsRouter);
+app.use(vendorWelcomePagesRouter);
 app.use(vendorActivitiesRouter);
 
 // ─── 404 catch-all ───────────────────────────────────

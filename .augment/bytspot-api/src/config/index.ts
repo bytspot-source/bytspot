@@ -156,6 +156,8 @@ const envSchema = z.object({
   GOOGLE_SERVER_CLIENT_ID:z.string().default(''),
   PUBLIC_API_URL:         httpsUrl.default('https://bytspot-api.onrender.com'),
   PARTY_SHARE_BASE_URL:   httpsUrl.default('https://bytspot.app'),
+  // Printed on hosts' welcome cards, so this address has to keep answering.
+  WELCOME_PAGE_BASE_URL:  httpsUrl.default('https://api.bytspot.app'),
   MOBILITY_AGGREGATOR_BASE_URL: z.union([z.literal(''), httpsUrl]).default(''),
   MOBILITY_AGGREGATOR_API_KEY: z.string().default(''),
   MOBILITY_AGGREGATOR_MODE: z.enum(['handoff', 'live']).default('handoff'),
@@ -305,6 +307,7 @@ export const config = {
   googleServerClientId: env.GOOGLE_SERVER_CLIENT_ID,
   publicApiUrl: env.PUBLIC_API_URL.replace(/\/$/, ''),
   partyShareBaseUrl: env.PARTY_SHARE_BASE_URL.replace(/\/$/, ''),
+  welcomePageBaseUrl: env.WELCOME_PAGE_BASE_URL.replace(/\/$/, ''),
   mobilityAggregatorBaseUrl: env.MOBILITY_AGGREGATOR_BASE_URL.replace(/\/$/, ''),
   mobilityAggregatorApiKey: env.MOBILITY_AGGREGATOR_API_KEY,
   mobilityAggregatorMode: env.MOBILITY_AGGREGATOR_MODE,

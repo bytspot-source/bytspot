@@ -1598,6 +1598,7 @@ model VendorSeller {
   bandVisits    VendorBandVisit[]
   tickets       VendorTicket[]
   activities    VenuePromo[]
+  welcomePages  VendorWelcomePage[]
 
   @@index([state])
   @@map("vendor_sellers")
@@ -1668,6 +1669,7 @@ model VendorLocation {
   menuVenueId String? @unique @map("menu_venue_id")
   menuVenue Venue? @relation("MenuVenue", fields: [menuVenueId], references: [id], onDelete: SetNull)
   menuDishes VendorMenuDish[]
+  welcomePage VendorWelcomePage?
 
   /// Every profile read filters a seller's places by state.
   @@index([sellerId, state])
@@ -1877,6 +1879,36 @@ model VendorPatch {
 
   @@index([sellerId, kind])
   @@map("vendor_patches")
+}
+
+/// A host's welcome page for guests staying at one place, opened from a printed
+/// QR code. The Wi-Fi password is never stored: the console makes that code in
+/// the host's browser.
+model VendorWelcomePage {
+  id         String  @id @default(cuid())
+  sellerId   String  @map("seller_id")
+  locationId String  @unique @map("location_id")
+  /// Printed on the card, so it never changes.
+  code       String  @unique
+  title      String
+  welcome    String?
+  checkIn    String? @map("check_in")
+  houseRules String? @map("house_rules")
+  checkOut   String? @map("check_out")
+  phone      String?
+  /// [{ name, note }]
+  favorites  Json    @default("[]")
+  published  Boolean @default(false)
+  views      Int     @default(0)
+
+  createdAt DateTime @default(now()) @map("created_at")
+  updatedAt DateTime @updatedAt @map("updated_at")
+
+  seller   VendorSeller   @relation(fields: [sellerId], references: [id], onDelete: Cascade)
+  location VendorLocation @relation(fields: [locationId], references: [id], onDelete: Cascade)
+
+  @@index([sellerId])
+  @@map("vendor_welcome_pages")
 }
 
 /// A Bytspot wristband: an NFC chip and a printed QR code that both carry

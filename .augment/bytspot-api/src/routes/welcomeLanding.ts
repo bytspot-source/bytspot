@@ -1,7 +1,8 @@
 import { Router, type Response } from 'express';
 import { captureError } from '../lib/observability';
 import { appStoreCta, escapeHtml, renderSharePage, renderShareShell, shareClient, type ShareClient } from '../lib/sharePage';
-import { openWelcomePage, type OpenedWelcomePage } from '../vendor/welcomePages';
+import { welcomePageForTap } from '../vendor/bands';
+import { openWelcomePage, welcomePageUrl, type OpenedWelcomePage } from '../vendor/welcomePages';
 
 const welcomeLandingRouter = Router();
 
@@ -91,6 +92,36 @@ welcomeLandingRouter.get('/welcome/:code', async (req, res) => {
     ["default-src 'none'", "style-src 'unsafe-inline'", "base-uri 'none'", "form-action 'none'", "frame-ancestors 'none'"].join(';'),
   );
   return res.status(200).send(renderPage(page, shareClient(req.get('user-agent'))));
+});
+
+/** The app and the App Clip ask what a tapped item opens. */
+welcomeLandingRouter.post('/welcome/tag', async (req, res) => {
+  res.setHeader('Cache-Control', 'no-store');
+  const link: unknown = req.body?.link;
+  try {
+    const page = typeof link === 'string' && link.length <= 600 ? await welcomePageForTap(link) : undefined;
+    if (!page) return res.status(404).json({ error: 'No welcome page' });
+    return res.status(200).json({ title: page.title, url: welcomePageUrl(page.code) });
+  } catch (err) {
+    captureError(err, { route: 'welcome-tag' });
+    return res.status(500).json({ error: 'Internal error' });
+  }
+});
+
+/** A phone without the app: bytspot.app sends a tapped item's link here. */
+welcomeLandingRouter.get('/welcome/tag/:serial', async (req, res) => {
+  try {
+    const query = req.originalUrl.split('?')[1];
+    const page = await welcomePageForTap(`https://bytspot.app/${encodeURIComponent(req.params.serial)}${query ? `?${query}` : ''}`);
+    if (page) {
+      res.setHeader('Cache-Control', 'no-store');
+      return res.redirect(302, welcomePageUrl(page.code));
+    }
+  } catch (err) {
+    captureError(err, { route: 'welcome-tag' });
+    return sendShell(res, 500, "This page can't load right now", 'Please try again in a moment.');
+  }
+  return sendShell(res, 404, 'Bytspot band', 'This band is checked at the door. Show it to staff when you arrive. At a place to stay, tap it again.');
 });
 
 export default welcomeLandingRouter;

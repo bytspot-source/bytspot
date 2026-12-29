@@ -7,6 +7,7 @@ import { listPlanStops } from '../services/planListedStops';
 import { newPassCode } from './bookings';
 import { distanceMiles } from './demand';
 import { normalizePatchCode } from './patches';
+import { OPEN_WELCOME_PAGE } from './welcomePageAccess';
 
 /**
  * A host's welcome page: what a guest staying there needs, opened from a
@@ -147,20 +148,14 @@ async function nearbyPlaces(at: { lat: number; lng: number }): Promise<OpenedWel
 }
 
 /**
- * What a guest sees after scanning. Undefined for an unknown code, a page the
- * host turned off, or a business Bytspot has not approved or has paused. A
- * place paused for new bookings still shows it: guests may be staying there.
+ * What a guest sees after scanning. Undefined for an unknown code or a page
+ * that is not open to guests.
  */
 export async function openWelcomePage(rawCode: unknown): Promise<OpenedWelcomePage | undefined> {
   const code = normalizePatchCode(rawCode);
   if (!code) return undefined;
   const row = await db.vendorWelcomePage.findFirst({
-    where: {
-      code,
-      published: true,
-      seller: { approvedAt: { not: null }, pausedAt: null, state: { notIn: ['SUSPENDED', 'CLOSED'] } },
-      location: { state: { not: 'CLOSED' } },
-    },
+    where: { code, ...OPEN_WELCOME_PAGE },
     include: { location: { select: { lat: true, lng: true } } },
   });
   if (!row) return undefined;

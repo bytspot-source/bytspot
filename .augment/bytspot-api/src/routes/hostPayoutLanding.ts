@@ -1,5 +1,10 @@
 import { Router, type Response } from 'express';
-import { HOST_PAYOUT_REFRESH_PATH, HOST_PAYOUT_RETURN_PATH } from '../services/hostPayouts';
+import {
+  BUSINESS_PAYOUT_REFRESH_PATH,
+  BUSINESS_PAYOUT_RETURN_PATH,
+  HOST_PAYOUT_REFRESH_PATH,
+  HOST_PAYOUT_RETURN_PATH,
+} from '../services/hostPayouts';
 
 const hostPayoutLandingRouter = Router();
 
@@ -9,6 +14,7 @@ const hostPayoutLandingRouter = Router();
  * the app reads the real status from `payouts.host.status` when it reopens.
  */
 export const APP_RETURN_URL = 'bytspot://payouts/host';
+export const BUSINESS_RETURN_URL = 'bytspot://payouts/business';
 
 export function hostPayoutPage(title: string, body: string, returnUrl: string = APP_RETURN_URL): string {
   return `<!doctype html>
@@ -31,6 +37,14 @@ hostPayoutLandingRouter.get(HOST_PAYOUT_RETURN_PATH, (_req, res) => {
 
 hostPayoutLandingRouter.get(HOST_PAYOUT_REFRESH_PATH, (_req, res) => {
   send(res, hostPayoutPage('That link expired', 'Go back to Bytspot and tap Set up payouts again to continue where you left off.'));
+});
+
+hostPayoutLandingRouter.get(BUSINESS_PAYOUT_RETURN_PATH, (_req, res) => {
+  send(res, hostPayoutPage('Payout details sent', 'Stripe has your details. Go back to Bytspot to see whether payouts are on.', BUSINESS_RETURN_URL));
+});
+
+hostPayoutLandingRouter.get(BUSINESS_PAYOUT_REFRESH_PATH, (_req, res) => {
+  send(res, hostPayoutPage('That link expired', 'Go back to Bytspot and tap Set up payouts again to continue where you left off.', BUSINESS_RETURN_URL));
 });
 
 export default hostPayoutLandingRouter;

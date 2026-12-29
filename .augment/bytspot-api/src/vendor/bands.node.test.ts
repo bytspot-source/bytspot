@@ -1,9 +1,12 @@
 import assert from 'node:assert/strict';
 import { createCipheriv, createDecipheriv, randomBytes } from 'node:crypto';
 import { crc32 } from 'node:zlib';
+import type { AddressInfo } from 'node:net';
 import { beforeEach, test } from 'node:test';
+import express from 'express';
 import { Prisma } from '@prisma/client';
 import { config } from '../config';
+import welcomeLandingRouter from '../routes/welcomeLanding';
 import { db } from '../lib/db';
 import {
   BandRangeRefused,
@@ -21,6 +24,7 @@ import {
   readBand,
   releaseBands,
   secureBand,
+  welcomePageForTap,
 } from './bands';
 import { authAnswer, authFinish, changeKey, enableSdm, fullCommand, ndefTemplate, readNdefUrl, responseVerified } from './ntag424';
 import { activateHostBand, activateHostBandInput, assignHostBands, guestForHostBand, linkHostBand, releaseHostBands, secureHostBand } from '../services/hostBands';
@@ -885,4 +889,65 @@ test('a band that is not set up, lost, or another host\'s opens nothing at the d
   await assert.rejects(() => door({}), /not set up yet/);
   await assert.rejects(() => door({ state: 'lost' }), /marked lost/);
   await assert.rejects(() => door({ state: 'active' }, 'host-2'), /not one of your bands/);
+});
+
+test('a tap opens the place\'s welcome page only with the item\'s own fresh code', async () => {
+  const page = { code: 'ABCD2345EFGH', title: 'Peach House' };
+  const held = { id: 'band-1', sunCounter: 4 as number | null, lastTapAt: null as Date | null, location: { welcomePage: page } };
+  let where: any;
+  vendorBand.findFirst = async (args: any) => {
+    where = args.where;
+    return args.where.serial === 'BYT424-0301' && args.where.sunUid === CHIP ? held : null;
+  };
+  vendorBand.updateMany = async ({ data }: any) => { Object.assign(held, data); return { count: 1 }; };
+
+  // Numbers run in order, so none of these may open or even look up a page.
+  for (const raw of ['BYT424-0301', 'https://bytspot.app/BYT424-0301', `https://bytspot.app/BYT424-0301?picc_data=${'0'.repeat(32)}&cmac=${'0'.repeat(16)}`, tapLink(5, { master: 'ff'.repeat(16) }), tapLink(5).replace('0301', '0302'), 'nonsense']) {
+    assert.equal(await welcomePageForTap(raw, now), undefined, raw);
+  }
+  assert.equal(where, undefined);
+
+  assert.deepEqual(await welcomePageForTap(tapLink(5), now), page);
+  assert.equal(held.sunCounter, 5);
+  assert.deepEqual([(where as any).state, (where as any).securedAt], ['active', { not: null }]);
+  const open = (where as any).location.welcomePage.is;
+  assert.deepEqual([open.published, open.seller.approvedAt, open.seller.pausedAt], [true, { not: null }, null]);
+
+  // A reload works for a few minutes; an older or later replay does not.
+  assert.deepEqual(await welcomePageForTap(tapLink(5), new Date(now.getTime() + 4 * 60_000)), page);
+  assert.equal(await welcomePageForTap(tapLink(5), new Date(now.getTime() + 6 * 60_000)), undefined);
+  assert.equal(await welcomePageForTap(tapLink(4), now), undefined);
+  assert.equal(await welcomePageForTap(tapLink(9, { uid: '04FFFFFFFFFFFF' }), now), undefined, 'another chip');
+});
+
+test('two taps at once never leave an accepted code unrecorded', async () => {
+  const page = { code: 'ABCD2345EFGH', title: 'Peach House' };
+  vendorBand.findFirst = async () => ({ id: 'band-1', sunCounter: 4, lastTapAt: null, location: { welcomePage: page } });
+  let guard: any;
+  let stored = { state: 'active', sunCounter: 7 };
+  vendorBand.updateMany = async ({ where }: any) => { guard = where.OR; return { count: 0 }; };
+  vendorBand.findUnique = async () => stored;
+  assert.equal(await welcomePageForTap(tapLink(6), now), undefined, 'a later tap was recorded first');
+  assert.deepEqual(guard, [{ sunCounter: null }, { sunCounter: { lt: 6 } }]);
+  assert.deepEqual(await welcomePageForTap(tapLink(7), now), page, 'the same tap, asked twice at once');
+  stored = { state: 'lost', sunCounter: 7 };
+  assert.equal(await welcomePageForTap(tapLink(7), now), undefined);
+});
+
+test('a real tap opens the page in a browser and in the app', async () => {
+  vendorBand.findFirst = async ({ where }: any) => (where.serial === 'BYT424-0301' && where.sunUid === CHIP
+    ? { id: 'band-1', sunCounter: 4, lastTapAt: null, location: { welcomePage: { code: 'ABCD2345EFGH', title: 'Peach House' } } } : null);
+  const server = express().use(express.json(), welcomeLandingRouter).listen(0);
+  const origin = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+  try {
+    const link = tapLink(5);
+    for (const path of ['BYT424-0301', 'BYT424-0301-G']) {
+      const browser = await fetch(`${origin}/welcome/tag/${path}?${link.split('?')[1]}`, { redirect: 'manual' });
+      assert.equal(browser.status, 302);
+      assert.equal(browser.headers.get('location'), 'https://api.bytspot.app/welcome/ABCD2345EFGH');
+    }
+    const app = await fetch(`${origin}/welcome/tag`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ link }) });
+    assert.deepEqual(await app.json(), { title: 'Peach House', url: 'https://api.bytspot.app/welcome/ABCD2345EFGH' });
+    assert.equal((await fetch(`${origin}/welcome/tag/BYT424-0302?${link.split('?')[1]}`, { redirect: 'manual' })).status, 404, 'another item');
+  } finally { server.close(); }
 });

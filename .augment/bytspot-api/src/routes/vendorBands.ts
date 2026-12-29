@@ -1,6 +1,6 @@
-import { Router, type Response } from 'express';
+import { Router, type NextFunction, type Request, type Response } from 'express';
 import { captureError } from '../lib/observability';
-import { requireCapability, requireVendorSeat } from '../middleware/vendorAuth';
+import { requireVendorSeat } from '../middleware/vendorAuth';
 import {
   activateBand,
   activateBandInput,
@@ -12,11 +12,26 @@ import {
   secureBand,
   secureBandInput,
 } from '../vendor/bands';
+import type { SeatRole, SellerState } from '../vendor/contract';
+import { vendorCanEditMedia } from '../vendor/media';
 
 const router = Router();
 
-/** Bands are set up like patches, so they need PUBLISH too. */
-const canManage = requireCapability('PUBLISH');
+/**
+ * Bands are set up like patches, so they need PUBLISH too. A business Bytspot
+ * has approved can set them up before its payouts are on: a host whose guests
+ * book elsewhere sells nothing here, and setting up an item moves no money.
+ */
+function canManage(req: Request, res: Response, next: NextFunction): void {
+  const vendor = req.vendor;
+  const approved = vendor && vendor.seller.approvedAt && !vendor.seller.pausedAt
+    && vendorCanEditMedia(vendor.seat.role as SeatRole, vendor.seller.state as SellerState);
+  if (!vendor || !(approved || vendor.capabilities.includes('PUBLISH'))) {
+    res.status(403).json({ error: 'Not permitted', blockers: ['Your role cannot do that'] });
+    return;
+  }
+  next();
+}
 
 function refuse(res: Response, err: unknown, route: string): void {
   if (err instanceof BandRefused) {

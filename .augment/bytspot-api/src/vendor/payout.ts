@@ -228,13 +228,13 @@ export function storedPayout(seller: VendorSeller): PayoutAccount | undefined {
  */
 export async function onboardingLink(
   seller: VendorSeller,
-  origin: string,
+  back: string | { refresh: string; return: string },
 ): Promise<{ reference: string; url: string } | undefined> {
   const stripe = stripeHandle.client();
   if (!stripe) return undefined;
 
   const reference = await ensureAccount(seller, stripe);
-  const url = await recipientOnboardingUrl(stripe, reference, { refresh: `${origin}/payout/retry`, return: `${origin}/payout/done` });
+  const url = await recipientOnboardingUrl(stripe, reference, typeof back === 'string' ? { refresh: `${back}/payout/retry`, return: `${back}/payout/done` } : back);
   return { reference, url };
 }
 

@@ -20,6 +20,9 @@ export interface HostPayoutView {
 
 export const HOST_PAYOUT_RETURN_PATH = '/payouts/host/return';
 export const HOST_PAYOUT_REFRESH_PATH = '/payouts/host/refresh';
+/** A business that started from the app's host card. */
+export const BUSINESS_PAYOUT_RETURN_PATH = '/payouts/business/return';
+export const BUSINESS_PAYOUT_REFRESH_PATH = '/payouts/business/refresh';
 
 export function hostPayoutView(account: Pick<HostPayoutAccount, 'status' | 'last4' | 'detail'> | null): HostPayoutView {
   return {

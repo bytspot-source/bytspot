@@ -21,6 +21,7 @@ import {
 import { candidateBlockers, geocode, geocodeIsConfigured, knownTimezone, timezoneAt } from '../vendor/geocode';
 import { onboardingLink, payoutIsConfigured, refreshPayout, storedPayout } from '../vendor/payout';
 import { coverUrlFor } from '../vendor/media';
+import { BUSINESS_PAYOUT_REFRESH_PATH, BUSINESS_PAYOUT_RETURN_PATH } from '../services/hostPayouts';
 import { advanceSeller, markVerified } from '../vendor/sellerState';
 
 const router = Router();
@@ -423,7 +424,9 @@ router.post('/vendor/payout/onboarding', requireVendorSeat, requireSetupAccess, 
   }
 
   try {
-    const handoff = await onboardingLink(req.vendor!.seller, consoleOrigin(req));
+    const handoff = await onboardingLink(req.vendor!.seller, req.body?.returnTo === 'app'
+      ? { refresh: `${config.publicApiUrl}${BUSINESS_PAYOUT_REFRESH_PATH}`, return: `${config.publicApiUrl}${BUSINESS_PAYOUT_RETURN_PATH}` }
+      : consoleOrigin(req));
     if (!handoff) {
       res.status(502).json({ error: 'Payout setup failed', blockers: ['Payout setup is down'] });
       return;

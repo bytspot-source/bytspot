@@ -33,6 +33,8 @@ beforeEach(() => {
   // fire-and-forget dispatch escaped into real Prisma after the assertions.
   party.findUnique = async () => null;
   party.findMany = async () => [];
+  party.count = async () => 0;
+  (db.hostPayoutAccount as any).findUnique = async () => ({ status: 'active' });
   party.updateMany = async () => ({ count: 1 });
   partyGuest.count = async () => 0;
   (db.partyCheckout as any).findMany = async () => [];
@@ -232,7 +234,7 @@ test('Summary derives counts from PartyGuest rows in the iOS shape', async () =>
     capacity: 80, confirmed: 41, spacesRemaining: 39, pending: 6, checkedIn: 12,
     shareUrl: 'https://bytspot.app/party/party-1', passCode: 'BYT-EXISTING',
     shareLinkExpiresAt: partyEndsAt.toISOString(), shareLinkExpired: false, shareLinkExpiryIsDefault: true, closedAt: null,
-    door: 'open', showOnDiscover: true, startsAt: publishedParty.startsAt.toISOString(), endsAt: partyEndsAt.toISOString(), music: null, feedback: { count: 0, average: null },
+    door: 'open', showOnDiscover: true, startsAt: publishedParty.startsAt.toISOString(), endsAt: partyEndsAt.toISOString(), music: null, feedback: { count: 0, average: null }, payout: { state: 'sent', amountCents: 0, currency: 'usd', dueAt: null, sentAt: null },
   });
 
   // Missing pass codes stay null — Control retrieves the issued code, it never mints a new one.
@@ -684,4 +686,49 @@ test('a host links a band from a guest\u2019s pass, then a tap checks them in on
   guest = { ...guest, accessGranted: false };
   await assert.rejects(() => caller().events.bands.checkIn(tap), { code: 'NOT_FOUND' });
   await assert.rejects(() => caller().events.bands.link({ ...tap, attendeeCredential: credential }), { code: 'NOT_FOUND' });
+});
+
+test('Summary tells the host where their own ticket money is, and nobody else\'s', async () => {
+  party.count = async () => 3;
+  const sale = {
+    hostNetCents: 4250, currency: 'usd', refundedAt: null, disputedAt: null, fraudWarningAt: null,
+    payouts: [] as { status: string; amountCents: number; paidAt: Date | null; reversedCents: number }[],
+  };
+  let asked: any;
+  (db.partyCheckout as any).findMany = async (args: any) => { asked = args; return [sale]; };
+  (db.hostPayoutAccount as any).findUnique = async () => ({ status: 'active' });
+  const original = config.partyPayoutsEnabled;
+  (config as { partyPayoutsEnabled: boolean }).partyPayoutsEnabled = true;
+  try {
+    const coming = await caller().events.control.summary({ partyId: 'party-1' });
+    assert.equal(coming.payout.state, 'coming');
+    assert.equal(coming.payout.amountCents, 4250);
+    assert.equal(coming.payout.dueAt, new Date(partyEndsAt.getTime() + config.partyPayoutDelayHours * 60 * 60 * 1000).toISOString());
+    // The host's share only: a seller's table share is never selected.
+    assert.equal(asked.where.partyId, 'party-1');
+    assert.deepEqual(asked.where.hostNetCents, { gt: 0 });
+    assert.deepEqual(asked.select.payouts.where, { recipient: 'host' });
+
+    (db.hostPayoutAccount as any).findUnique = async () => null;
+    assert.equal((await caller().events.control.summary({ partyId: 'party-1' })).payout.state, 'setup');
+
+    (db.hostPayoutAccount as any).findUnique = async () => ({ status: 'active' });
+    sale.disputedAt = new Date();
+    const held = (await caller().events.control.summary({ partyId: 'party-1' })).payout;
+    assert.equal(held.state, 'held');
+    assert.equal(held.dueAt, null, 'held money is not given a date it will arrive');
+
+    sale.disputedAt = null;
+    sale.payouts = [{ status: 'paid', amountCents: 4250, paidAt: new Date('2026-12-20T15:00:00Z'), reversedCents: 0 }];
+    const sent = (await caller().events.control.summary({ partyId: 'party-1' })).payout;
+    assert.equal(sent.state, 'sent');
+    assert.equal(sent.sentAt, '2026-12-20T15:00:00.000Z');
+
+    (db.partyCheckout as any).findMany = async () => [];
+    const none = (await caller().events.control.summary({ partyId: 'party-1' })).payout;
+    assert.equal(none.state, 'sent');
+    assert.equal(none.amountCents, 0, 'a free party owes nothing and says so');
+  } finally {
+    (config as { partyPayoutsEnabled: boolean }).partyPayoutsEnabled = original;
+  }
 });

@@ -10,6 +10,7 @@ import { config } from '../config';
 import { alertGuestOfDecision, alertGuestsOfArrivalUpdate, alertGuestsOfRecap, alertHostOfDoorArrival, alertHostOfGuestResponse, dispatchPartyAlert } from '../services/partyAlerts';
 import { currentPlatformFeeBps, effectiveFeeBps, splitHostAndSellerAmount, splitTicketAmount } from '../services/platformFee';
 import { hostCanSellPaidTickets, partySellsPaidTickets } from '../services/hostPayouts';
+import { hostPayoutStatus } from '../services/partyPayouts';
 import { hostPayoutDelayHours, isNewHost, newHostTierProblem } from '../services/hostTrust';
 import { alcoholLicenceProblem, assertHostAge, assertLiveBottleLicences, assertMemberAge, minimumAgeFor, partyAgeRule, sessionSellsAlcohol } from '../services/ageGate';
 import { hostTypeDefinition } from '../services/hostTaxonomy';
@@ -1626,11 +1627,12 @@ export const partyControlRouter = router({
     .input(z.object({ partyId: z.string().min(1).max(128) }))
     .query(async ({ ctx, input }) => {
       const party = await hostControlledParty(input.partyId, ctx.user.userId);
-      const [confirmed, pending, checkedIn, feedback] = await Promise.all([
+      const [confirmed, pending, checkedIn, feedback, payout] = await Promise.all([
         db.partyGuest.count({ where: { partyId: party.id, accessGranted: true } }),
         db.partyGuest.count({ where: { partyId: party.id, status: 'pending' } }),
         db.partyGuest.count({ where: { partyId: party.id, status: 'checked-in' } }),
         partyFeedbackAggregate(party.id),
+        hostPayoutStatus(party),
       ]);
       return {
         partyId: party.id,
@@ -1653,6 +1655,7 @@ export const partyControlRouter = router({
         endsAt: party.endsAt?.toISOString() ?? null,
         music: musicListing(party),
         feedback,
+        payout,
       };
     }),
 

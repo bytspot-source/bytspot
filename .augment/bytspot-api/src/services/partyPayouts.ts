@@ -400,3 +400,75 @@ export async function runPartyPayouts(input: { stripe: Stripe; now?: Date; limit
   await reverseRefunded(input.stripe, now, result, input.limit ?? 100);
   return result;
 }
+
+export type HostPayoutState = 'setup' | 'coming' | 'held' | 'sent';
+
+export interface HostPayoutStatus {
+  /** Nothing owed, Stripe setup missing, money coming, held, or sent. */
+  state: HostPayoutState;
+  /** The host's own share, in cents. Never another party's or a seller's. */
+  amountCents: number;
+  currency: string;
+  /** When the share may be sent. Null until a sale exists or payouts are off. */
+  dueAt: string | null;
+  /** When the newest share was sent. Null until one has been. */
+  sentAt: string | null;
+}
+
+/**
+ * What this host is owed for one party, and where that money is.
+ *
+ * Only the host's own ticket share counts: a business the host asked to sell
+ * a table is owed its own share, and it never appears here. A refunded or
+ * disputed sale is held even before the payout job has recorded it, because
+ * the host should not be told money is coming when it is not.
+ */
+export async function hostPayoutStatus(party: {
+  id: string;
+  hostUserId: string;
+  startsAt: Date;
+  endsAt: Date | null;
+}): Promise<HostPayoutStatus> {
+  const sales = await db.partyCheckout.findMany({
+    where: { partyId: party.id, status: 'completed', hostNetCents: { gt: 0 } },
+    select: {
+      hostNetCents: true, currency: true, refundedAt: true, disputedAt: true, fraudWarningAt: true,
+      payouts: { where: { recipient: 'host' }, select: { status: true, amountCents: true, paidAt: true, reversedCents: true } },
+    },
+  });
+  const currency = sales.find((sale) => sale.currency)?.currency ?? 'usd';
+  let owed = 0;
+  let sent = 0;
+  let held = 0;
+  let sentAt: Date | null = null;
+  for (const sale of sales) {
+    const share = sale.hostNetCents ?? 0;
+    const frozen = sale.refundedAt !== null || sale.disputedAt !== null || sale.fraudWarningAt !== null;
+    const paid = sale.payouts.find((row) => row.status === 'paid' || row.status === 'reversed');
+    if (paid && !frozen) {
+      sent += Math.max(0, paid.amountCents - paid.reversedCents);
+      if (paid.paidAt && (!sentAt || paid.paidAt > sentAt)) sentAt = paid.paidAt;
+    } else if (frozen || sale.payouts.some((row) => row.status === 'held')) {
+      held += share;
+    } else {
+      owed += share;
+    }
+  }
+  const account = await db.hostPayoutAccount.findUnique({
+    where: { userId: party.hostUserId }, select: { status: true },
+  });
+  const dueAt = owed > 0 && config.partyPayoutsEnabled
+    ? payoutDueAt(party, await hostPayoutDelayHours(party.hostUserId)).toISOString()
+    : null;
+  const state: HostPayoutState = owed > 0 && account?.status !== 'active' ? 'setup'
+    : owed > 0 ? 'coming'
+    : held > 0 ? 'held'
+    : 'sent';
+  return {
+    state,
+    amountCents: state === 'sent' ? sent : state === 'held' ? held : owed,
+    currency,
+    dueAt,
+    sentAt: sentAt?.toISOString() ?? null,
+  };
+}

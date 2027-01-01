@@ -690,9 +690,11 @@ test('a host links a band from a guest\u2019s pass, then a tap checks them in on
 
 test('Summary tells the host where their own ticket money is, and nobody else\'s', async () => {
   party.count = async () => 3;
-  const sale = {
-    hostNetCents: 4250, currency: 'usd', refundedAt: null, disputedAt: null, fraudWarningAt: null,
-    payouts: [] as { status: string; amountCents: number; paidAt: Date | null; reversedCents: number }[],
+  const sale: {
+    hostNetCents: number; currency: string; refundedAt: Date | null; disputedAt: Date | null; fraudWarningAt: Date | null;
+    payouts: { status: string; amountCents: number; paidAt: Date | null; reversedCents: number }[];
+  } = {
+    hostNetCents: 4250, currency: 'usd', refundedAt: null, disputedAt: null, fraudWarningAt: null, payouts: [],
   };
   let asked: any;
   (db.partyCheckout as any).findMany = async (args: any) => { asked = args; return [sale]; };

@@ -127,14 +127,20 @@ export type VendorsListInput = z.input<typeof vendorsListInput>;
 export interface VendorRow {
   sellerId: string; legalName: string; contactEmail: string | null; state: string; awaitingApproval: boolean;
   pausedAt: Date | null; createdAt: Date; ownerInvitedAt: Date | null;
+  /** Changes an approved business is waiting on. */
+  changesWaiting?: number;
   locations: { label: string | null; address: string | null }[];
 }
 
 export type VendorsAttention = Record<'waiting' | 'invite_stale' | 'stuck' | 'paused', number>;
 
+function needsDecision(row: VendorRow): boolean {
+  return row.awaitingApproval || (row.changesWaiting ?? 0) > 0;
+}
+
 function vendorStatus(row: VendorRow, status: (typeof VENDOR_STATUSES)[number], now: number): boolean {
   switch (status) {
-    case 'waiting': return row.awaitingApproval;
+    case 'waiting': return needsDecision(row);
     case 'live': return row.state === 'ACTIVE';
     case 'paused': return row.state === 'SUSPENDED' || Boolean(row.pausedAt);
     case 'setup': return (row.state === 'DRAFT' || row.state === 'PENDING') && !row.awaitingApproval;
@@ -157,7 +163,7 @@ export function queryVendors<T extends VendorRow>(rows: readonly T[], rawInput: 
   const sorted = [...lettered].sort((a, b) => {
     if (input.sort === 'az') return byName(name(a), name(b));
     if (input.sort === 'newest') return b.createdAt.getTime() - a.createdAt.getTime();
-    return Number(b.awaitingApproval) - Number(a.awaitingApproval) || b.createdAt.getTime() - a.createdAt.getTime();
+    return Number(needsDecision(b)) - Number(needsDecision(a)) || b.createdAt.getTime() - a.createdAt.getTime();
   });
   return { page: sorted.slice(input.offset, input.offset + input.limit), total: sorted.length, letters, attention };
 }

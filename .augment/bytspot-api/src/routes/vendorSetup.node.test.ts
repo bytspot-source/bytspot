@@ -149,6 +149,7 @@ test('a new place is created under our id, even when the console sends a placeho
     return args.data;
   };
   stub(db.vendorLocation).findMany = async () => [];
+  stub(db.vendorChange).findMany = async () => [];
   stub(db.vendorSeller).findUnique = async () => ({ ...seller, locations: [] });
   stub(db.vendorSeller).update = async (args: { data: Record<string, unknown> }) => ({ ...seller, ...args.data });
 

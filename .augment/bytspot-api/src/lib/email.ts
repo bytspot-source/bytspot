@@ -491,6 +491,31 @@ export async function sendVendorLeadEmail(to: string, lead: VendorLeadNotice): P
   });
 }
 
+/** A business registered itself. Logged, not thrown: it is already in admin. */
+export async function sendBusinessRegisteredEmail(to: string, business: { legalName: string; email: string }): Promise<void> {
+  const resend = getResend();
+  if (!resend) return;
+  try {
+    await resend.emails.send({
+      from: FROM,
+      to,
+      replyTo: business.email,
+      subject: `${business.legalName} registered on Bytspot`,
+      html: `
+        <div style="font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif; max-width: 480px; margin: 0 auto; background: #0d0d0d; color: #fff; border-radius: 16px; padding: 32px;">
+          <h1 style="font-size: 22px; font-weight: 700; margin: 0 0 8px;">${escapeHtml(business.legalName)} registered</h1>
+          <p style="color: #ddd; font-size: 16px; line-height: 1.5; margin: 0 0 4px;">${escapeHtml(business.email)}</p>
+          <p style="color: #aaa; font-size: 15px; line-height: 1.5; margin: 16px 0 0;">
+            It shows as Waiting in admin, under Vendors, once its place is added. Before approving, call the business on a number you found yourself: only its email is checked so far.
+          </p>
+        </div>
+      `,
+    });
+  } catch (err: any) {
+    console.error('[email] sendBusinessRegisteredEmail failed:', err?.message);
+  }
+}
+
 export interface BookingRecheckNotice {
   name: string;
   provider: string;
@@ -669,15 +694,15 @@ export async function sendVendorVerifiedEmail(to: string, verified: VendorVerifi
     await resend.emails.send({
       from: FROM,
       to,
-      subject: `${verified.legalName} is verified on Bytspot`,
+      subject: `${verified.legalName} is live on Bytspot`,
       html: `
         <div style="font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif; max-width: 480px; margin: 0 auto; background: #0d0d0d; color: #fff; border-radius: 16px; padding: 32px;">
-          <h1 style="font-size: 22px; font-weight: 700; margin: 0 0 8px;">You are verified</h1>
+          <h1 style="font-size: 22px; font-weight: 700; margin: 0 0 8px;">You are live</h1>
           <p style="color: #ddd; font-size: 16px; line-height: 1.5; margin: 0 0 8px;">
-            ${escapeHtml(verified.legalName)} passed every check: business name, contact email, a live location and a payout account.
+            ${escapeHtml(verified.legalName)} is approved and live.
           </p>
           <p style="color: #aaa; font-size: 15px; line-height: 1.5; margin: 16px 0 24px;">
-            You can now publish times and take bookings. Guests see your places on Bytspot once a window is published.
+            You can now publish times and take bookings. Guests pay you directly. To sell paid tickets through Bytspot, connect Stripe under Payouts any time.
           </p>
           <a href="${escapeHtml(verified.consoleUrl)}" style="display: inline-block; background: #fff; color: #0d0d0d; font-weight: 600; text-decoration: none; padding: 12px 20px; border-radius: 10px;">Open your console</a>
         </div>

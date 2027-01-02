@@ -1,4 +1,5 @@
 import type Stripe from 'stripe';
+import { takesPayments } from './sellerState';
 import { VENDOR_TICKET_CHECKOUT_TERMS } from '../lib/checkoutTerms';
 import { Prisma, type VendorTicketOrder } from '@prisma/client';
 import { z } from 'zod';
@@ -157,7 +158,7 @@ export async function createTicket(sellerId: string, seatId: string, input: Crea
   const blockers: string[] = [];
   if (!place) blockers.push('Choose one of your places');
   else if (!place.timezone) blockers.push('This place has no time zone yet. Check its address under Locations');
-  if (seller?.payoutStatus !== 'active' || !seller.payoutReference) blockers.push('Set up payouts first. Guests pay through Stripe');
+  if (!takesPayments(seller)) blockers.push('Set up payouts first. Guests pay through Stripe');
   if (blockers.length) throw new TicketRefused(blockers);
 
   const { startsAt, endsAt } = ticketTimes(input, place!.timezone!);

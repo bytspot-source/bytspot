@@ -1,6 +1,6 @@
 {
   "id": "bytspot.vendor-console",
-  "version": 5,
+  "version": 6,
   "$comment": "Console UX only. The ontology lives in bookable-templates.json and is shared with Swift and Kotlin; this file is read by the vendor web console alone, so navigation and wizard copy never force the native clients to model vendor screens.",
   "$modelComment": "A Bookable is a SKU printer, not a listing and not a SKU. The vendor configures one Bookable; availability prints the SKUs that carry the state machine. The word SKU is never shown to a vendor.",
   "model": {
@@ -351,7 +351,8 @@
         "id": "bookables",
         "label": "Bookables",
         "icon": "square.grid.2x2.fill",
-        "requiresCapability": "PUBLISH"
+        "requiresCapability": "SCHEDULE",
+        "requiresRoleCapability": "PUBLISH"
       },
       {
         "id": "demand",
@@ -379,6 +380,16 @@
         "standardOnly": true,
         "requiresCapability": "SCHEDULE",
         "requiresRoleCapability": "PUBLISH"
+      },
+      {
+        "id": "welcome",
+        "label": "Welcome page",
+        "icon": "house.and.flag.fill",
+        "requiresCapability": "SCHEDULE",
+        "requiresRoleCapability": "PUBLISH",
+        "businessKinds": [
+          "hotel"
+        ]
       },
       {
         "id": "scanner",
@@ -526,7 +537,7 @@
     "steps": [
       {
         "id": "email",
-        "title": "Who are you?",
+        "title": "Sign in",
         "field": "email"
       },
       {
@@ -582,7 +593,7 @@
       },
       {
         "id": "no-seats",
-        "message": "This email is not on any business yet. Ask an owner to invite you."
+        "message": "This email is not on any business yet. Register your business, or ask an owner to invite you."
       },
       {
         "id": "expired-session",
@@ -635,48 +646,40 @@
     "steps": [
       {
         "requirement": "legalName",
-        "title": "What is the business called?",
-        "question": "The name on your registration, not your trading name.",
+        "title": "Business name",
+        "question": "The name guests will see.",
         "field": "legalName",
         "kind": "text"
       },
       {
         "requirement": "contactEmail",
-        "title": "Where should we reach you?",
-        "question": "Used for bookings and payout notices. Not shown to guests.",
+        "title": "Contact email",
+        "question": "Where we send bookings. Guests do not see it.",
         "field": "contactEmail",
         "kind": "email"
       },
       {
         "requirement": "activeLocation",
-        "title": "Where do you operate?",
-        "question": "A location is the pin a guest is sent to. Its kind decides who travels.",
+        "title": "Your place",
+        "question": "Where guests find you.",
         "field": "locationId",
         "kind": "location",
         "managedIn": "locations",
         "cottageKind": "visiting"
-      },
-      {
-        "requirement": "payoutAccount",
-        "title": "Where should money go?",
-        "question": "Needed before you can take a booking, not before you can build one.",
-        "field": "payoutAccount",
-        "kind": "payout",
-        "managedIn": "payouts"
       }
     ],
     "$statesComment": "What the gate says in each state a console can be open in. A business goes live once every requirement is met and a Bytspot admin has approved it, so PENDING keeps the checklist of what is still owed, and awaitingApproval is what it says when only the approval is left.",
     "states": [
       {
         "state": "DRAFT",
-        "title": "Finish setting up",
-        "body": "You can build bookables now. Once everything below is done, Bytspot reviews the business and you can sell.",
+        "title": "Join Bytspot free",
+        "body": "Three quick steps. No bank details needed.",
         "checklist": true
       },
       {
         "state": "PENDING",
-        "title": "Verifying your business",
-        "body": "Your name and email check out. Add a live location and a payout account, then Bytspot reviews the business. We email you the moment you are approved.",
+        "title": "Almost there",
+        "body": "Finish the last step and Bytspot reviews your business.",
         "checklist": true
       },
       {
@@ -693,8 +696,8 @@
       }
     ],
     "awaitingApproval": {
-      "title": "Waiting for Bytspot to approve",
-      "body": "Everything is in. Bytspot reviews each new business before guests can see it, and we email you the moment you are approved. You can keep building bookables meanwhile."
+      "title": "You are all set",
+      "body": "Bytspot checks that every new business is real, then emails you when you are live. Nothing else is needed."
     }
   }
 }

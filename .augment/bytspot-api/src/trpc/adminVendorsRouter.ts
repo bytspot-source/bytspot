@@ -11,7 +11,7 @@ import { db } from '../lib/db';
 import { config } from '../config';
 import { sendVendorInviteEmail, sendVendorPausedEmail, sendVendorRestoredEmail, sendVendorVerifiedEmail } from '../lib/email';
 import { assertBytspotAdmin, auditAdminAction } from '../services/adminRbac';
-import { advanceSeller, awaitingApproval, markVerified, outstandingRequirements, satisfiedRequirements } from '../vendor/sellerState';
+import { advanceSeller, awaitingApproval, markVerified, outstandingRequirements, satisfiedRequirements, takesPayments } from '../vendor/sellerState';
 import { requirementsForState } from '../vendor/contract';
 import { mediaUrl } from '../vendor/media';
 import { assignBands, bandSummaries, BandRangeRefused, releaseBands } from '../vendor/bands';
@@ -129,7 +129,7 @@ export const adminVendorsRouter = router({
         where: { state: { not: 'CLOSED' } },
         include: {
           locations: { include: { menuVenue: { select: { name: true, address: true } } } },
-          seats: { where: { role: 'owner', state: 'INVITED' }, select: { id: true, invitedAt: true } },
+          seats: { where: { role: 'owner' }, select: { id: true, state: true, userId: true, invitedAt: true } },
         },
         orderBy: { createdAt: 'desc' },
         take: 10_000,
@@ -144,7 +144,7 @@ export const adminVendorsRouter = router({
         awaitingApproval: awaitingApproval(seller, seller.locations),
         pausedAt: seller.pausedAt,
         createdAt: seller.createdAt,
-        ownerInvitedAt: seller.seats[0]?.invitedAt ?? null,
+        ownerInvitedAt: seller.seats.find((seat) => seat.state === 'INVITED')?.invitedAt ?? null,
         locations: seller.locations.filter((l) => l.state !== 'CLOSED').map((l) => ({ label: l.label, address: l.address })),
       }));
       const found = queryVendors(light, input ?? {});
@@ -167,7 +167,7 @@ export const adminVendorsRouter = router({
             : null,
           pausedAt: seller.pausedAt,
           pausedReason: seller.pausedReason,
-          ownerInvitePending: seller.seats.length > 0,
+          ownerInvitePending: seller.seats.some((seat) => seat.state === 'INVITED'),
           createdAt: seller.createdAt,
           locations: seller.locations.filter((l) => l.state !== 'CLOSED').map((l) => ({
             id: l.id, label: l.label, address: l.address, state: l.state,
@@ -175,6 +175,9 @@ export const adminVendorsRouter = router({
           })),
           missing: [...live].filter((id) => !satisfied.includes(id)),
           outstanding: outstandingRequirements(seller, seller.locations),
+          takesPayments: takesPayments(seller),
+          // Nobody at Bytspot invited it, so an admin has to check who it is.
+          selfRegistered: seller.seats.some((seat) => seat.userId === seller.createdByUserId),
           bands: bands.get(seller.id) ?? { total: 0, active: 0, lost: 0, ranges: [] },
         };
       });

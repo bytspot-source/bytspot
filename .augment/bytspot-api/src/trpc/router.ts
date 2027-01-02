@@ -111,6 +111,7 @@ import { homeRouter } from './homeRouter';
 import { adminVendorsRouter } from './adminVendorsRouter';
 import { adminHostBandsRouter } from './adminHostBandsRouter';
 import { adminFoodRouter } from './adminFoodRouter';
+import { takeoutRouter } from './takeoutRouter';
 import { foodRouter } from './foodRouter';
 import { adminPromosRouter } from './adminPromosRouter';
 import { promosRouter } from './promosRouter';
@@ -2040,6 +2041,7 @@ export const appRouter = router({
   discover: discoverRouter,
   home: homeRouter,
   food: foodRouter,
+  takeout: takeoutRouter,
   promos: promosRouter,
   tv: tvRouter,
   plates: platesRouter,

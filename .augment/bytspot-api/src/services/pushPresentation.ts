@@ -46,6 +46,8 @@ export function pushPresentation(type: string, stage?: '24h' | '2h' | '30m'): Pu
     if (stage === '24h') return { interruptionLevel: 'passive', relevanceScore: 0.4, ...category };
     return { interruptionLevel: 'active', relevanceScore: 0.8, ...category };
   }
+  // A restaurant hears this only while a guest is already driving over.
+  if (type === 'takeout-arrival') return { interruptionLevel: 'time-sensitive', relevanceScore: 1 };
   if (type === 'plan-stop-busy') return { interruptionLevel: 'time-sensitive', relevanceScore: 0.9 };
   if (PASSIVE.has(type)) return { interruptionLevel: 'passive', relevanceScore: 0.3 };
   return { interruptionLevel: 'active', relevanceScore: 0.6 };

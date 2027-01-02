@@ -97,6 +97,7 @@ model User {
   confirmedPartyCredits PartyPerformer[]      @relation("performerConfirmation")
   partyRequestNotes     PartyRequestNote[]
   bookingLinkTaps       BookingLinkTap[]
+  takeoutArrivals       TakeoutArrival[]
   paymentHandles        SellerPaymentHandle[]
   privateSales          PrivateSale[]         @relation("privateSaleSeller")
   hostPayoutAccount     HostPayoutAccount?
@@ -256,6 +257,7 @@ model Venue {
   mobilityQuotes MobilityQuote[]
   arrivalParties Party[]          @relation("partyArrivalVenue")
   bookingTaps    BookingLinkTap[]
+  takeoutArrivals TakeoutArrival[]
   media          VenueMedia[]
   mapReports     MapReport[]
   menuLocation   VendorLocation? @relation("MenuVenue")
@@ -282,6 +284,22 @@ model BookingLinkTap {
 
   @@index([venueId, createdAt])
   @@map("booking_link_taps")
+}
+
+/// One "I'm heading out" message to a restaurant. Kept so a repeated tap never
+/// messages it twice; no order name and no location.
+model TakeoutArrival {
+  id           String   @id @default(cuid())
+  userId       String   @map("user_id")
+  venueId      String   @map("venue_id")
+  driveMinutes Int      @map("drive_minutes")
+  createdAt    DateTime @default(now()) @map("created_at")
+
+  user  User  @relation(fields: [userId], references: [id], onDelete: Cascade)
+  venue Venue @relation(fields: [venueId], references: [id], onDelete: Cascade)
+
+  @@index([userId, venueId, createdAt])
+  @@map("takeout_arrivals")
 }
 
 // ─── Crowd Levels (time-series) ──────────────────────

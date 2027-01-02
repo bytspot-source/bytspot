@@ -578,6 +578,32 @@ export async function sendVendorAskEmail(to: string[], ask: VendorAskNotice): Pr
   }
 }
 
+/** A guest is driving over for takeout. True only when the provider accepted the email. */
+export async function sendTakeoutArrivalEmail(to: string[], arrival: { restaurant: string; orderName: string; text: string }): Promise<boolean> {
+  const resend = getResend();
+  if (!resend || to.length === 0) return false;
+  try {
+    const { error } = await resend.emails.send({
+      from: FROM,
+      to,
+      subject: `Pickup on the way: ${arrival.orderName}`,
+      html: `
+        <div style="font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif; max-width: 480px; margin: 0 auto; background: #0d0d0d; color: #fff; border-radius: 16px; padding: 32px;">
+          <h1 style="font-size: 22px; font-weight: 700; margin: 0 0 8px;">Pickup on the way to ${escapeHtml(arrival.restaurant)}</h1>
+          <p style="color: #ddd; font-size: 16px; line-height: 1.5; margin: 0 0 8px;">${escapeHtml(arrival.text)}</p>
+          <p style="color: #aaa; font-size: 15px; line-height: 1.5; margin: 16px 0 0;">
+            The guest told Bytspot they ordered with you. Bytspot can't see the order, so check the name in your own system.
+          </p>
+        </div>
+      `,
+    });
+    return !error;
+  } catch (err: any) {
+    console.error('[email] sendTakeoutArrivalEmail failed:', err?.message);
+    return false;
+  }
+}
+
 export interface VendorBookedNotice {
   title: string;
   placeLabel: string;

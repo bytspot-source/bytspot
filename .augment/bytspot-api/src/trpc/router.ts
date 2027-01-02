@@ -45,6 +45,7 @@ import { crowdEmitter } from '../routes/venues';
 import { projectVenuePhoto } from '../services/venuePhotoProvenance';
 import { venueControl } from '../services/venueControl';
 import { curatedVenueMedia, linkedVendorFacts, linkedVendorMedia } from '../services/venueMedia';
+import { orderingLinkFrom } from '../services/orderingLinks';
 import { tableBookingLinkFrom } from '../services/tableBookingLinks';
 import { currentPlatformFeeBps, defaultFeeBps, FEE_SCOPES, MAX_FEE_BPS, PARTY_TICKET_FEE_SCOPE, VENDOR_BOOKING_FEE_SCOPE } from '../services/platformFee';
 import { payoutsRouter } from './payoutsRouter';
@@ -931,6 +932,7 @@ const venuesRouter = router({
             // and name its admin-listed OpenTable or Resy link.
             googlePlaceId: v.googlePlaceId,
             booking: tableBookingLinkFrom(v.bookingProvider, v.bookingUrl, v.bookingCheckedAt, v.bookingExpiresAt),
+            ordering: orderingLinkFrom(v.orderingUrl, v.orderingCheckedAt),
             entryType: (v.entryType ?? 'free') as 'free' | 'paid',
             entryPrice: v.entryPrice ?? null,
             ticketUrl: v.ticketUrl ?? null,
@@ -999,6 +1001,7 @@ const venuesRouter = router({
         control: venueControl(venue),
         googlePlaceId: venue.googlePlaceId,
         booking: tableBookingLinkFrom(venue.bookingProvider, venue.bookingUrl, venue.bookingCheckedAt, venue.bookingExpiresAt),
+        ordering: orderingLinkFrom(venue.orderingUrl, venue.orderingCheckedAt),
         entryType: (venue.entryType ?? 'free') as 'free' | 'paid',
         entryPrice: venue.entryPrice ?? null,
         ticketUrl: venue.ticketUrl ?? null,

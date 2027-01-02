@@ -1,5 +1,6 @@
 import { db } from '../lib/db';
 import { BOOKING_PROVIDERS, bookingLinkCheck, bookingLinkExpired, isBookingProvider, type BookingLinkCheck } from './bookingProviders';
+import { orderingLabel } from './orderingLinks';
 
 export interface BookingRecheckItem {
   venueId: string;
@@ -39,4 +40,18 @@ export async function bookingLinksToRecheck(now = new Date()): Promise<BookingRe
     });
   }
   return items.sort((a, b) => (a.dueAt?.getTime() ?? 0) - (b.dueAt?.getTime() ?? 0) || a.name.localeCompare(b.name));
+}
+
+/** The same list for ordering pages, which have no end date. */
+export async function orderingLinksToRecheck(now = new Date()): Promise<BookingRecheckItem[]> {
+  const venues = await db.venue.findMany({
+    where: { listedAt: { not: null }, discoverable: true, orderingUrl: { not: null } },
+    select: { id: true, name: true, orderingUrl: true, orderingCheckedAt: true },
+    take: 1000,
+  });
+  return venues.flatMap((venue): BookingRecheckItem[] => {
+    const { status, dueAt } = bookingLinkCheck(venue.orderingCheckedAt, now.getTime());
+    if (!venue.orderingUrl || status === 'ok') return [];
+    return [{ venueId: venue.id, name: venue.name, provider: `${orderingLabel(venue.orderingUrl) ?? 'Website'} ordering`, url: venue.orderingUrl, status, dueAt }];
+  }).sort((a, b) => (a.dueAt?.getTime() ?? 0) - (b.dueAt?.getTime() ?? 0) || a.name.localeCompare(b.name));
 }

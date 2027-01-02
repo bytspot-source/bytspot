@@ -135,6 +135,7 @@ test('only an admin reaches Admin Places and Vendors', async () => {
     );
     await assert.rejects(() => guestCaller().admin.vendors.approve({ sellerId: 'sel_1' }), { code: 'FORBIDDEN' });
     await assert.rejects(() => guestCaller().admin.places.venues(), { code: 'FORBIDDEN' });
+    await assert.rejects(() => guestCaller().admin.places.setOrdering({ venueId: 'ven_1', url: null }), { code: 'FORBIDDEN' });
     await assert.rejects(() => guestCaller().admin.places.setControlled({ venueId: 'ven_1', controlled: true }), { code: 'FORBIDDEN' });
     await assert.rejects(() => guestCaller().admin.places.linkGoogle({ venueId: 'ven_1', placeId: 'ChIJ_x' }), { code: 'FORBIDDEN' });
     await assert.rejects(() => guestCaller().admin.places.vendorLocations(), { code: 'FORBIDDEN' });
@@ -286,6 +287,35 @@ test('an admin sets a venue capacity and can clear it back to the category estim
       assert.deepEqual(writes[1].data, { capacity: null });
       await assert.rejects(() => adminCaller().admin.places.setCapacity({ venueId: 'ven_gone', capacity: 40 }), { code: 'NOT_FOUND' });
       await assert.rejects(() => adminCaller().admin.places.setCapacity({ venueId: 'ven_1', capacity: 0 }), { code: 'BAD_REQUEST' });
+    } finally {
+      restores.reverse().forEach((restore) => restore());
+    }
+  });
+});
+
+test('an admin sets a listed place ordering page, stamped as checked, and can remove it', async () => {
+  await withAdmin(async () => {
+    const writes: any[] = [];
+    const restores = [
+      stub(db.venue, 'findFirst', async ({ where }: any) => {
+        assert.deepEqual(where.listedAt, { not: null });
+        return where.id === 'ven_1' ? { id: 'ven_1' } : null;
+      }),
+      stub(db.venue, 'update', async (args: any) => { writes.push(args); return args.data; }),
+    ];
+    try {
+      const set = (url: string | null, venueId = 'ven_1') => adminCaller().admin.places.setOrdering({ venueId, url });
+      assert.deepEqual(await set('https://order.toasttab.com/online/example?utm_source=x'),
+        { ordering: { label: 'Toast', url: 'https://order.toasttab.com/online/example' } });
+      assert.equal(writes[0].data.orderingUrl, 'https://order.toasttab.com/online/example');
+      assert.ok(writes[0].data.orderingCheckedAt instanceof Date);
+      assert.deepEqual(await set(null), { ordering: null });
+      assert.deepEqual(writes[1].data, { orderingUrl: null, orderingCheckedAt: null });
+      for (const bad of ['http://example.com/order', 'https://www.doordash.com/store/x', 'https://resy.com/cities/atl/x', 'nope']) {
+        await assert.rejects(() => set(bad), { code: 'BAD_REQUEST' }, bad);
+      }
+      await assert.rejects(() => set('https://example.com/order', 'ven_gone'), { code: 'NOT_FOUND' });
+      assert.equal(writes.length, 2);
     } finally {
       restores.reverse().forEach((restore) => restore());
     }

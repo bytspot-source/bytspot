@@ -12,6 +12,7 @@ import { config } from '../config';
 import { db } from '../lib/db';
 import { isPhotoName, photoProxyUrl } from '../routes/placesPhoto';
 import { indexedVenueToFindResult, mergeFindResults, resolvedPlaceToFindResult, type FindResult } from '../services/findResults';
+import { orderingLinkForPlace } from '../services/orderingLinks';
 import { ensureTableBookingLinks, tableBookingLinkFor, type TableBookingLink } from '../services/tableBookingLinks';
 import { withLatestCrowd } from '../services/latestCrowd';
 import { normalizePreferences, preferenceFilterInput } from '../services/preferenceFit';
@@ -705,8 +706,9 @@ export const placesRouter = router({
           })),
         };
       });
-      await ensureTableBookingLinks();
-      return { place: place ? withTableBooking(place) : null };
+      if (!place) return { place: null };
+      const [ordering] = await Promise.all([orderingLinkForPlace(input.placeId), ensureTableBookingLinks()]);
+      return { place: { ...withTableBooking(place), ordering } };
     }),
 
   /** Open or closed now, for the places a screen is showing. Unknown is said, never guessed. */

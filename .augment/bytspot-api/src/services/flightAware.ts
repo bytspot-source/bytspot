@@ -164,26 +164,28 @@ export async function findFlight(ident: string, day: string, now: Date = new Dat
   // Every timezone's calendar day falls inside this UTC window.
   const from = new Date(dayStart.getTime() - 14 * 60 * 60 * 1000);
   const to = new Date(dayStart.getTime() + DAY_MS + 14 * 60 * 60 * 1000);
-  let candidates: FlightSnapshot[] = [];
+  const leavingOnDay = async (rows: Record<string, unknown>[] | undefined): Promise<FlightSnapshot | null> => {
+    for (const flight of (rows ?? []).map(flightFrom)) {
+      if (!flight) continue;
+      const zone = flight.originTimeZone ?? (await airport(flight.originIata))?.timeZone ?? null;
+      if (localDate(flight.scheduledOut, zone) === day) return { ...flight, ident: parsed.ident, originTimeZone: zone };
+    }
+    return null;
+  };
   if (from.getTime() <= now.getTime() + LIVE_AHEAD_MS) {
     const end = new Date(Math.min(to.getTime(), now.getTime() + LIVE_AHEAD_MS));
     const live = await get<{ flights?: Record<string, unknown>[] }>(`/flights/${encodeURIComponent(parsed.ident)}`, {
       ident_type: 'designator', start: from.toISOString().slice(0, 19) + 'Z', end: end.toISOString().slice(0, 19) + 'Z',
     });
-    candidates = (live?.flights ?? []).map(flightFrom).filter((f): f is FlightSnapshot => f !== null);
+    const found = await leavingOnDay(live?.flights);
+    if (found) return found;
   }
-  if (candidates.length === 0) {
-    const scheduled = await get<{ scheduled?: Record<string, unknown>[] }>(
-      `/schedules/${from.toISOString().slice(0, 10)}/${new Date(to.getTime() + DAY_MS).toISOString().slice(0, 10)}`,
-      { airline: parsed.airline, flight_number: parsed.number.replace(/[A-Z]$/, '') },
-    );
-    candidates = (scheduled?.scheduled ?? []).map(flightFrom).filter((f): f is FlightSnapshot => f !== null);
-  }
-  for (const flight of candidates) {
-    const zone = flight.originTimeZone ?? (await airport(flight.originIata))?.timeZone ?? null;
-    if (localDate(flight.scheduledOut, zone) === day) return { ...flight, ident: parsed.ident, originTimeZone: zone };
-  }
-  return null;
+  // The live window can stop short of the day, holding only the day before's flight.
+  const scheduled = await get<{ scheduled?: Record<string, unknown>[] }>(
+    `/schedules/${from.toISOString().slice(0, 10)}/${new Date(to.getTime() + DAY_MS).toISOString().slice(0, 10)}`,
+    { airline: parsed.airline, flight_number: parsed.number.replace(/[A-Z]$/, '') },
+  );
+  return leavingOnDay(scheduled?.scheduled);
 }
 
 /** The current state of a flight already added, by FlightAware's id when it has one. */

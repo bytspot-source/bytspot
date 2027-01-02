@@ -264,6 +264,33 @@ test('a flight is found live when close, from the schedule when far, on its own 
   assert.equal(flightFrom({ origin: { code_iata: 'ATL' } }), null, 'a flight with no times is not one');
 });
 
+test('a flight two days out is found in the schedule when the live feed only reaches the day before', async () => {
+  (config as any).flightAwareApiKey = 'test-key';
+  const asked: string[] = [];
+  const atl = { code_iata: 'ATL', timezone: 'America/New_York' };
+  const lax = { code_iata: 'LAX', timezone: 'America/Los_Angeles' };
+  const restore = useFlightAwareFetchForTest(async (url) => {
+    asked.push(url);
+    if (url.includes('/flights/')) {
+      return new Response(JSON.stringify({ flights: [
+        { ident_iata: 'DL1234', fa_flight_id: 'day-before', origin: atl, destination: lax, scheduled_out: '2026-10-19T21:00:00Z', scheduled_in: '2026-10-20T02:00:00Z' },
+      ] }));
+    }
+    return new Response(JSON.stringify({ scheduled: [
+      { ident_iata: 'DL1234', fa_flight_id: 'right', origin: atl, destination: lax, scheduled_out: '2026-10-20T21:00:00Z', scheduled_in: '2026-10-21T02:00:00Z' },
+    ] }));
+  });
+  try {
+    assert.equal((await findFlight('DL1234', '2026-10-20', now))?.faFlightId, 'right');
+    asked.length = 0;
+    assert.equal((await findFlight('DL1234', '2026-10-19', now))?.faFlightId, 'day-before');
+    assert.ok(!asked.some((url) => url.includes('/schedules/')), 'a live match asks nothing more');
+  } finally {
+    restore();
+    (config as any).flightAwareApiKey = '';
+  }
+});
+
 test('a traveller hears about a real delay, a gate, a cancellation, and a landing that now misses the Plan', () => {
   const plan = { startsAt: at(8 * HOUR), latitude: MIDTOWN.lat, longitude: MIDTOWN.lng };
   const before = flightRow();

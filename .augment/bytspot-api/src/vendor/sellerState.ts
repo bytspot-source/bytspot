@@ -52,6 +52,16 @@ function locationIsUsable(location: VendorLocation): boolean {
 }
 
 /**
+ * Whether Bytspot may charge a guest for this business. A business goes live
+ * without it and is paid directly; anything sold through Stripe asks here.
+ * Only an active account counts: `pending` is where a processor parks an
+ * account while it decides, and money taken then could not be paid out.
+ */
+export function takesPayments(seller: Pick<VendorSeller, 'payoutStatus' | 'payoutReference'> | null): boolean {
+  return seller?.payoutStatus === 'active' && Boolean(seller.payoutReference);
+}
+
+/**
  * Which requirements this business has actually met, recomputed from its own
  * records on every read.
  *
@@ -71,11 +81,6 @@ export function satisfiedRequirements(
         return Boolean(seller.contactEmail?.trim());
       case 'activeLocation':
         return locations.some(locationIsUsable);
-      case 'payoutAccount':
-        // Only an active account can receive money. `pending` is where a
-        // processor parks an account while it decides, so treating it as met
-        // would let a business go live and then fail to be paid.
-        return seller.payoutStatus === 'active' && Boolean(seller.payoutReference);
       default:
         // An unknown requirement is never quietly satisfied.
         return false;

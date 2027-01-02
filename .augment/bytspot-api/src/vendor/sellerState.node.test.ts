@@ -9,6 +9,7 @@ import {
   markVerified,
   outstandingRequirements,
   satisfiedRequirements,
+  takesPayments,
   toSeatDto,
   toSellerDto,
 } from './sellerState';
@@ -48,22 +49,17 @@ const location = (over: Partial<VendorLocation> = {}): VendorLocation =>
   }) as VendorLocation;
 
 test('a fully set-up business satisfies every requirement', () => {
-  assert.deepEqual(satisfiedRequirements(seller(), [location()]), [
-    'legalName',
-    'contactEmail',
-    'activeLocation',
-    'payoutAccount',
-  ]);
+  assert.deepEqual(satisfiedRequirements(seller(), [location()]), ['legalName', 'contactEmail', 'activeLocation']);
 });
 
 test('a pending payout account is not a payout account', () => {
-  // The processor parks an account here while it decides. Counting it would let
-  // a business go live and then fail to be paid.
-  const met = satisfiedRequirements(seller({ payoutStatus: 'pending' }), [location()]);
-  assert.ok(!met.includes('payoutAccount'));
-
-  const restricted = satisfiedRequirements(seller({ payoutStatus: 'restricted' }), [location()]);
-  assert.ok(!restricted.includes('payoutAccount'));
+  // The processor parks an account here while it decides. Money taken then
+  // could not be paid out.
+  assert.equal(takesPayments(seller()), true);
+  assert.equal(takesPayments(seller({ payoutStatus: 'pending' })), false);
+  assert.equal(takesPayments(seller({ payoutStatus: 'restricted' })), false);
+  assert.equal(takesPayments(seller({ payoutReference: null })), false);
+  assert.equal(takesPayments(null), false);
 });
 
 test('a place only counts while it is active, pinned and addressed', () => {
@@ -109,7 +105,6 @@ test('a draft owes only what draft requires', () => {
     'legalName',
     'contactEmail',
     'activeLocation',
-    'payoutAccount',
   ]);
 });
 
@@ -120,7 +115,7 @@ test('an unnamed draft still renders a heading', () => {
   // or a draft would tick its own name off by having none.
   assert.ok(!dto.satisfied.includes('legalName'));
   // No places, so no active location either — the rest still derive normally.
-  assert.deepEqual(dto.satisfied, ['contactEmail', 'payoutAccount']);
+  assert.deepEqual(dto.satisfied, ['contactEmail']);
 });
 
 test('a seat carries the user id as personId, because the client checks it', () => {
@@ -198,6 +193,15 @@ test('the last missing requirement is what makes a business live', async () => {
   assert.equal((await advanceSeller(waiting, [location({ state: 'PAUSED' })])).state, 'PENDING');
   // Activating it is the edit that carries the business over.
   assert.equal((await advanceSeller(waiting, [location()])).state, 'ACTIVE');
+});
+
+test('a business goes live without Stripe, and never without approval', async () => {
+  captureUpdates();
+  const partner = seller({ state: 'PENDING', payoutReference: null, payoutStatus: null });
+  assert.equal((await advanceSeller(partner, [location()])).state, 'ACTIVE');
+  const unapproved = { ...partner, approvedAt: null };
+  assert.equal(awaitingApproval(unapproved, [location()]), true);
+  assert.equal((await advanceSeller(unapproved, [location()])).state, 'PENDING');
 });
 
 test('a finished business waits for Bytspot to approve it, then goes live', async () => {

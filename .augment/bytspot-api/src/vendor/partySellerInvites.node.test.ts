@@ -19,7 +19,7 @@ const hostParty = (overrides: Record<string, unknown> = {}) => ({
 });
 const invite = (overrides: Record<string, unknown> = {}) => ({
   id: 'inv-1', partyId: 'party-1', sellerId: 'seller-1', state: 'PENDING', note: null,
-  createdAt: NOW, respondedAt: null, seller: { legalName: 'Bottle Co' }, ...overrides,
+  createdAt: NOW, respondedAt: null, seller: { legalName: 'Bottle Co', payoutStatus: 'active', payoutReference: 'acct_1' }, ...overrides,
 });
 const refused = (reason: string) => (err: unknown) => err instanceof InviteRefused && err.reason === reason;
 
@@ -57,6 +57,7 @@ test('Only a live business is asked, and a business the host is on the team of s
   seller.findFirst = async (args: any) => { where = args.where; return null; };
   await assert.rejects(() => createHostInvite('host-1', { partyId: 'party-1', sellerId: 'seller-1' }, NOW), refused('NOT_FOUND'));
   assert.equal(where.state, 'ACTIVE');
+  assert.equal(where.payoutStatus, 'active');
 
   seller.findFirst = async () => ({ id: 'seller-1', legalName: 'Bottle Co', contactEmail: null, seats: [{ id: 'seat-1' }] });
   await assert.rejects(() => createHostInvite('host-1', { partyId: 'party-1', sellerId: 'seller-1' }, NOW), refused('BAD_REQUEST'));
@@ -113,6 +114,10 @@ test('A business answers only its own asks, and accepting is refused once the ho
   assert.deepEqual(await respondToInvite('seller-1', 'user-9', 'inv-1', 'accept', NOW), { id: 'inv-1', state: 'ACCEPTED' });
   assert.deepEqual(writes.at(-1)[1], { where: { id: 'inv-1', state: 'PENDING' }, data: { state: 'ACCEPTED', respondedAt: NOW, respondedByUserId: 'user-9' } });
 
+  invites.findFirst = async () => ({ ...withParty('PENDING'), seller: { legalName: 'Bottle Co', payoutStatus: null, payoutReference: null } });
+  await assert.rejects(() => respondToInvite('seller-1', 'user-9', 'inv-1', 'accept', NOW), (err: unknown) => err instanceof InviteRefused && /Connect Stripe/.test(err.message));
+  invites.findFirst = async () => withParty('PENDING');
+
   invites.updateMany = async () => ({ count: 0 });
   await assert.rejects(() => respondToInvite('seller-1', 'user-9', 'inv-1', 'accept', NOW), refused('CONFLICT'));
 });
@@ -136,6 +141,7 @@ test('Search finds live businesses only, leaves out the host\'s own teams, and n
 
   const found = await searchInvitableSellers('host-1', 'party-1', 'bottle');
   assert.equal(where.state, 'ACTIVE');
+  assert.equal(where.payoutStatus, 'active');
   assert.deepEqual(where.seats, { none: { userId: 'host-1', state: 'ACTIVE' } });
   assert.deepEqual(found, { sellers: [{ id: 'seller-2', name: 'Bottle Co', place: 'Midtown', invite: 'DECLINED' }] });
 });

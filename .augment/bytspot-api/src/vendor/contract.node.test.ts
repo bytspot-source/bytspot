@@ -24,8 +24,8 @@ const BOOKABLE_TEMPLATES_LIST = bookableTemplates.templates as { id: string; dom
  * the numbers here in the same commit.
  */
 test('the copied contracts are the versions this API was written against', () => {
-  assert.equal(CONTRACT_VERSIONS.bookableTemplates, 8, 'bookable-templates.json moved; re-copy it');
-  assert.equal(CONTRACT_VERSIONS.vendorConsole, 5, 'vendor-console.json moved; re-copy it');
+  assert.equal(CONTRACT_VERSIONS.bookableTemplates, 9, 'bookable-templates.json moved; re-copy it');
+  assert.equal(CONTRACT_VERSIONS.vendorConsole, 6, 'vendor-console.json moved; re-copy it');
 });
 
 test('every staff role has a scope and at least one capability', () => {

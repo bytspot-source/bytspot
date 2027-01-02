@@ -45,7 +45,7 @@ beforeEach(() => {
   partySession.updateMany = async () => ({ count: 1 });
   partySessionClaim.count = async () => 0;
   // A business with a verified alcohol licence unless a test says otherwise (REA P1).
-  (db.vendorSeller as any).findUnique = async () => ({ alcoholLicenceVerifiedAt: new Date('2026-01-01T00:00:00Z') });
+  (db.vendorSeller as any).findUnique = async () => ({ payoutStatus: 'active', payoutReference: 'acct_1', alcoholLicenceVerifiedAt: new Date('2026-01-01T00:00:00Z') });
   // Withdrawal counts and retires in one serializable transaction, so the
   // counts cannot be a photograph of a floor that moved underneath them.
   prisma.$transaction = async (callback: any) => callback({ partySession, partySessionClaim, partyCheckout });
@@ -300,7 +300,7 @@ test('A listing is scoped to the business that authored it', async () => {
 });
 
 test('REA P1: a business without a verified alcohol licence cannot author a bottle session', async () => {
-  (db.vendorSeller as any).findUnique = async () => ({ alcoholLicenceVerifiedAt: null });
+  (db.vendorSeller as any).findUnique = async () => ({ payoutStatus: 'active', payoutReference: 'acct_1', alcoholLicenceVerifiedAt: null });
   await assert.rejects(
     () => authorPartySession('seller-1', 'party-1', draft()),
     (error: unknown) => error instanceof SessionRefused && error.issues.some((issue) => issue.field === 'bottleCount' && /alcohol licence/.test(issue.message)),
@@ -309,4 +309,13 @@ test('REA P1: a business without a verified alcohol licence cannot author a bott
   // A session with no bottles is not alcohol and needs no licence.
   await authorPartySession('seller-1', 'party-1', draft({ bottleCount: 0, bottleTerms: 'included', name: 'Booth only' }));
   assert.equal((created as any)?.bottleCount, 0);
+});
+
+test('a live business without Stripe cannot put a session on sale', async () => {
+  for (const payout of [{ payoutStatus: null, payoutReference: null }, { payoutStatus: 'pending', payoutReference: 'acct_1' }]) {
+    (db.vendorSeller as any).findUnique = async () => ({ ...payout, alcoholLicenceVerifiedAt: new Date() });
+    await assert.rejects(() => authorPartySession('seller-1', 'party-1', draft()),
+      (error: unknown) => error instanceof SessionRefused && error.issues.some((issue) => /Connect Stripe/.test(issue.message)));
+  }
+  assert.equal(created, undefined);
 });

@@ -2,10 +2,12 @@ import { Router, type Request, type Response } from 'express';
 import { z } from 'zod';
 import { db } from '../lib/db';
 import { normalizeEmail } from '../lib/contactHash';
-import { mailerIsConfigured, sendVendorSignInCode } from '../lib/email';
+import { mailerIsConfigured, sendBusinessRegisteredEmail, sendVendorSignInCode } from '../lib/email';
 /** Indirection so tests can stand in for the mailer (REA V1). */
-export const vendorAuthMailer = { isConfigured: mailerIsConfigured, sendCode: sendVendorSignInCode };
+export const vendorAuthMailer = { isConfigured: mailerIsConfigured, sendCode: sendVendorSignInCode, registered: sendBusinessRegisteredEmail };
 import { captureError } from '../lib/observability';
+import { config } from '../config';
+import { registerSeller } from '../vendor/adminDecisions';
 import { signVendorAccessToken } from '../vendor/accessToken';
 import { AUTH } from '../vendor/contract';
 import {
@@ -84,6 +86,7 @@ export function readCookie(req: Request, name: string): string | undefined {
 }
 
 const codeRequest = z.object({ email: z.string().min(3).max(320) });
+const registerRequest = codeRequest.extend({ legalName: z.string().trim().min(2).max(200).regex(/^[^\p{C}]+$/u) });
 const sessionRequest = z.object({
   challengeId: z.string().min(8).max(128),
   code: z.string().min(1).max(16),
@@ -184,6 +187,44 @@ router.post('/vendor/auth/code', async (req, res) => {
 });
 
 /**
+ * Starts registering a business: emails a code to the owner. Nothing is saved
+ * until the code comes back to /vendor/auth/session, so a typo or a stranger's
+ * address creates no account and no business. The details wait in the
+ * challenge, which expires with the code. Every address gets a code and the
+ * same answer, so this says nothing about who is already on Bytspot.
+ */
+router.post('/vendor/auth/register', async (req, res) => {
+  const parsed = registerRequest.safeParse(req.body);
+  const email = normalizeEmail(parsed.success ? parsed.data.email : null);
+  if (!parsed.success || !email || !/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(email)) {
+    res.status(400).json({ error: 'Enter the business name and a valid email address' });
+    return;
+  }
+  if (!vendorAuthMailer.isConfigured()) {
+    res.status(503).json({ error: 'Registration is temporarily unavailable' });
+    return;
+  }
+  try {
+    // The sign-in limits, shared, so registering is not a second way to send mail.
+    const ip = req.ip ?? 'unknown';
+    const wait = (await ipSendCooldownSecs(ip)) || (await sendCooldownSecs(email));
+    if (wait > 0) {
+      res.set('Retry-After', String(wait)).status(429).json({ error: 'Too many requests' });
+      return;
+    }
+    await recordIpSend(ip);
+    await recordSend(email);
+    const challenge = await createChallenge(email, JSON.stringify({ email, legalName: parsed.data.legalName }), 'register');
+    void vendorAuthMailer.sendCode(email, challenge.code, Math.round(AUTH.code.ttlSecs / 60))
+      .catch((err) => captureError(err, { route: 'vendor/auth/register', step: 'send' }));
+    res.status(200).json({ challengeId: challenge.id });
+  } catch (err) {
+    captureError(err, { route: 'vendor/auth/register' });
+    res.status(500).json({ error: 'Internal error' });
+  }
+});
+
+/**
  * Completes a sign-in: code for an access token, a refresh cookie, and every
  * seat the person holds. Which seat they act as is a separate choice the
  * console makes once identity is settled.
@@ -204,7 +245,19 @@ router.post('/vendor/auth/session', async (req, res) => {
     }
     await recordIpSubmit(ip);
 
-    const verdict = await verifyChallenge(parsed.data.challengeId, parsed.data.code);
+    let verdict = await verifyChallenge(parsed.data.challengeId, parsed.data.code);
+    if (!verdict.ok && verdict.reason === 'unknown') {
+      const registration = await verifyChallenge(parsed.data.challengeId, parsed.data.code, 'register');
+      if (registration.ok) {
+        // The code proves the address; only now does anything reach the database.
+        const business = JSON.parse(registration.userId) as { email: string; legalName: string };
+        const { userId, created } = await registerSeller(business);
+        if (created && config.vendorLeadEmail) void vendorAuthMailer.registered(config.vendorLeadEmail, business);
+        verdict = { ok: true, userId };
+      } else {
+        verdict = registration;
+      }
+    }
     if (!verdict.ok) {
       // 423 only for a spent challenge, so the client can say "start again"
       // rather than "check the code". Neither status reveals whether the

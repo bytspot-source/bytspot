@@ -150,7 +150,7 @@ export async function closeSeller(sellerId: string, actorId: string, confirmName
 /**
  * A business created from admin, with its owner invited by email. The owner
  * accepts by signing in to the console with that address and finishes setup
- * there, payout and all. Nothing here goes live without the usual approval.
+ * there. Nothing here goes live without the usual approval.
  */
 export async function createSellerWithOwner(input: { legalName: string; email: string }, actorId: string, now: Date = new Date()): Promise<{ seller: VendorSeller; email: string }> {
   const legalName = input.legalName.trim();
@@ -172,6 +172,31 @@ export async function createSellerWithOwner(input: { legalName: string; email: s
     },
   });
   return { seller, email };
+}
+
+/**
+ * A business that registered itself. Call only once its email is proven by a
+ * code. An owner still setting one up gets that one back, so registering twice
+ * never leaves duplicates; it goes live only after the usual approval.
+ */
+export async function registerSeller(input: { legalName: string; email: string }, now: Date = new Date()): Promise<{ userId: string; created: boolean }> {
+  const userId = await userForInvite(input.email);
+  const existing = await db.vendorSeller.findFirst({
+    where: {
+      state: { not: 'CLOSED' },
+      seats: { some: { userId, role: 'owner' } },
+      OR: [{ state: { in: ['DRAFT', 'PENDING'] } }, { legalName: { equals: input.legalName, mode: 'insensitive' } }],
+    },
+    select: { id: true },
+  });
+  if (existing) return { userId, created: false };
+  await db.vendorSeller.create({
+    data: {
+      legalName: input.legalName, contactEmail: input.email, createdByUserId: userId,
+      seats: { create: { userId, role: 'owner', state: 'ACTIVE', invitedAt: now } },
+    },
+  });
+  return { userId, created: true };
 }
 
 /** Sends the owner invite again with a fresh expiry, for an owner who never signed in. */

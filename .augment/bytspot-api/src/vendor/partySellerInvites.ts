@@ -1,4 +1,6 @@
 import { Prisma, type PartySellerInviteState } from '@prisma/client';
+import { PARTY_PAYOUT_NEEDED } from './partySessions';
+import { takesPayments } from './sellerState';
 import { config } from '../config';
 import { db } from '../lib/db';
 import { sendPartySellerInviteEmail } from '../lib/email';
@@ -110,6 +112,9 @@ export async function searchInvitableSellers(hostUserId: string, partyId: string
   const sellers = await db.vendorSeller.findMany({
     where: {
       state: 'ACTIVE',
+      // A business without payouts cannot sell through Bytspot, so it is not offered.
+      payoutStatus: 'active',
+      payoutReference: { not: null },
       OR: [
         { legalName: { contains: q, mode: 'insensitive' } },
         { locations: { some: { state: 'ACTIVE', label: { contains: q, mode: 'insensitive' } } } },
@@ -160,7 +165,7 @@ export async function createHostInvite(
   if (partyIsOver(party, now)) throw new InviteRefused('CONFLICT', 'This party has ended.');
 
   const seller = await db.vendorSeller.findFirst({
-    where: { id: input.sellerId, state: 'ACTIVE' },
+    where: { id: input.sellerId, state: 'ACTIVE', payoutStatus: 'active', payoutReference: { not: null } },
     select: { id: true, legalName: true, contactEmail: true, seats: { where: { userId: hostUserId, state: 'ACTIVE' }, select: { id: true } } },
   });
   if (!seller) throw new InviteRefused('NOT_FOUND', 'That business is not taking requests on Bytspot.');
@@ -302,7 +307,7 @@ export async function respondToInvite(
   const invite = await db.partySellerInvite.findFirst({
     where: { id: inviteId, sellerId },
     include: {
-      seller: { select: { legalName: true } },
+      seller: { select: { legalName: true, payoutStatus: true, payoutReference: true } },
       party: { select: { id: true, title: true, hostUserId: true, status: true, startsAt: true, endsAt: true, closedAt: true } },
     },
   });
@@ -312,6 +317,7 @@ export async function respondToInvite(
     if (invite.state === 'ACCEPTED') return { id: invite.id, state: invite.state };
     if (invite.state !== 'PENDING') throw new InviteRefused('CONFLICT', invite.state === 'DECLINED' ? 'You declined this party.' : 'The host withdrew this request.');
     if (partyIsOver(invite.party, now)) throw new InviteRefused('CONFLICT', 'This party has ended.');
+    if (!takesPayments(invite.seller)) throw new InviteRefused('CONFLICT', PARTY_PAYOUT_NEEDED);
   } else {
     if (invite.state === 'DECLINED') return { id: invite.id, state: invite.state };
     if (invite.state !== 'PENDING' && invite.state !== 'ACCEPTED') throw new InviteRefused('CONFLICT', 'The host withdrew this request.');

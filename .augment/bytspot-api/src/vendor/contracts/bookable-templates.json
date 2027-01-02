@@ -1,7 +1,7 @@
 {
   "$comment": "Canonical bookable SKU templates for Bytspot. A bookable service is not a new core noun. It is SKU + domain schema + capabilities. Webpage, Swift, and Kotlin must decode this file with default camelCase keys. Do not invent TABLE_OBJECT, MASSAGE_OBJECT, or HOTEL_OBJECT. Edit here, then update DashboardListings seeding and any native Codable/data class that vendors this catalog. v2: timing replaces the overloaded etaLabel, holdSecs makes the hold window data, and tierFloors + category ownership classify tier so price alone never demotes a cheap Platinum SKU to Green.",
   "id": "bytspot.bookable-templates",
-  "version": 8,
+  "version": 9,
   "native": {
     "swiftType": "BookableTemplateCatalog",
     "kotlinType": "BookableTemplateCatalog",
@@ -77,12 +77,11 @@
         { "state": "SUSPENDED", "allows": ["CHECK_IN", "VERIFY", "CANCEL", "REFUND"] },
         { "state": "CLOSED", "allows": [] }
       ],
-      "$requirementsComment": "What must be true before a business can go live. Each names the state it blocks, so an incomplete profile reads as a checklist instead of a rejection.",
+      "$requirementsComment": "What must be true before a business can go live. Each names the state it blocks, so an incomplete profile reads as a checklist instead of a rejection. A payout account is not one of them: a business joins free and guests pay it directly, and only what Bytspot charges for (paid tickets, party sessions) checks for one.",
       "requirements": [
         { "id": "legalName", "label": "Legal business name", "blocks": "PENDING" },
         { "id": "contactEmail", "label": "Contact email", "blocks": "PENDING" },
-        { "id": "activeLocation", "label": "At least one active location", "blocks": "ACTIVE" },
-        { "id": "payoutAccount", "label": "Payout account", "blocks": "ACTIVE" }
+        { "id": "activeLocation", "label": "At least one active location", "blocks": "ACTIVE" }
       ],
       "operations": [
         { "id": "SUBMIT_SELLER", "label": "Submit for review", "actor": "seller", "requiresRole": "owner", "from": ["DRAFT"], "to": "PENDING" },

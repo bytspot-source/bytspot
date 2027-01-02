@@ -1,4 +1,5 @@
 import { Prisma } from '@prisma/client';
+import { takesPayments } from './sellerState';
 import { z } from 'zod';
 import { db } from '../lib/db';
 import { isSerializationConflict } from '../lib/transactions';
@@ -41,6 +42,8 @@ export const authorSessionInput = z.object({
 export type AuthorSessionInput = z.infer<typeof authorSessionInput>;
 
 /** Refused with every complaint at once, so a vendor fixes a draft in one pass. */
+export const PARTY_PAYOUT_NEEDED = 'Payout account needed. Connect Stripe under Payouts to sell at parties.';
+
 export class SessionRefused extends Error {
   constructor(readonly issues: SessionIssue[]) {
     super('session refused');
@@ -188,10 +191,14 @@ export async function authorPartySession(
   };
 
   const issues = validateSessions([draft]);
+  const seller = await db.vendorSeller.findUnique({
+    where: { id: sellerId }, select: { alcoholLicenceVerifiedAt: true, payoutStatus: true, payoutReference: true },
+  });
+  // Guests pay for sessions through Bytspot, so the business needs somewhere to be paid.
+  if (!takesPayments(seller)) issues.push({ index: null, field: 'priceCents', message: PARTY_PAYOUT_NEEDED });
   // REA P1/V2: bottles are alcohol. Only a business whose on-premise licence
   // a Bytspot admin has checked may sell them.
   if (sessionSellsAlcohol(draft)) {
-    const seller = await db.vendorSeller.findUnique({ where: { id: sellerId }, select: { alcoholLicenceVerifiedAt: true } });
     const problem = alcoholLicenceProblem(seller);
     if (problem) issues.push({ index: 0, field: 'bottleCount', message: problem });
   }

@@ -2,7 +2,7 @@ import { TRPCError } from '@trpc/server';
 import { z } from 'zod';
 import { db } from '../lib/db';
 import { effectiveCapabilities, roleScope, sellerRequirements } from '../vendor/contract';
-import { outstandingRequirements } from '../vendor/sellerState';
+import { outstandingRequirements, takesPayments } from '../vendor/sellerState';
 import {
   authorSessionInput, authorPartySession, listPartySessions, withdrawPartySession,
   SessionInUse, SessionPartyNotFound, SessionRefused,
@@ -31,10 +31,11 @@ async function authoringAccess(userId: string, partyId: string) {
     if (!capabilities.includes('SELL') || roleScope(seat.role) !== 'all') {
       reason = 'This seller seat cannot sell sessions. Ask the seller owner to review your role and the business approval or suspension status in the vendor console.';
     } else {
-      // ACTIVE is not sufficient: payout or location requirements can lapse.
+      // ACTIVE is not sufficient: a place can lapse, and payouts are optional until a business sells here.
       const missing = outstandingRequirements(seat.seller, seat.seller.locations);
-      if (missing.length) {
-        const labels = sellerRequirements().filter((entry) => missing.includes(entry.id)).map((entry) => entry.label);
+      const labels = sellerRequirements().filter((entry) => missing.includes(entry.id)).map((entry) => entry.label);
+      if (!takesPayments(seat.seller)) labels.push('Payout account');
+      if (labels.length) {
         reason = `Seller setup needs attention: ${labels.join(', ')}. Ask the seller owner to resolve this in the existing vendor console; setup is not available in this native sheet.`;
       }
     }

@@ -17,13 +17,13 @@ import { AUTH } from './contract';
  */
 
 /**
- * Which code flow a key belongs to. Vendor console sign-in, member email
+ * Which code flow a key belongs to. Vendor console sign-in, registering a business, member email
  * verification, password reset, adding an Apple/Google sign-in, adding an
  * extra email and Admin sign-in share this store but never each other's challenges or limits: a
  * member code must not open the console or set a password, and verifying an
  * email must not spend a vendor's send allowance.
  */
-export type OtpScope = 'vendor' | 'member' | 'reset' | 'link' | 'email' | 'admin';
+export type OtpScope = 'vendor' | 'register' | 'member' | 'reset' | 'link' | 'email' | 'admin';
 
 const challengePrefix = (scope: OtpScope) => `${scope}:otp:`;
 const sendEmailPrefix = (scope: OtpScope) => `${scope}:otp:send:email:`;

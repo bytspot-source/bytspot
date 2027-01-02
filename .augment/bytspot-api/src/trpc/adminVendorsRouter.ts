@@ -1,18 +1,18 @@
 /**
  * Admin Vendors: every business in the vendor console, and the approval that
- * lets a finished one go live. Approval is recorded once; the lifecycle still
- * moves only through advanceSeller, so an early approval takes effect the
- * moment the business finishes setting up.
+ * lets a finished one go live. Only a finished business can be approved, and
+ * an approved one that changes its name or a place waits for a second look.
  */
 import { TRPCError } from '@trpc/server';
 import { z } from 'zod';
 import { router, protectedProcedure, rateLimitMiddleware } from './trpc';
 import { db } from '../lib/db';
 import { config } from '../config';
-import { sendVendorInviteEmail, sendVendorPausedEmail, sendVendorRestoredEmail, sendVendorVerifiedEmail } from '../lib/email';
+import { sendBusinessChangeDecidedEmail, sendVendorInviteEmail, sendVendorPausedEmail, sendVendorRestoredEmail, sendVendorVerifiedEmail } from '../lib/email';
 import { assertBytspotAdmin, auditAdminAction } from '../services/adminRbac';
 import { advanceSeller, awaitingApproval, markVerified, outstandingRequirements, satisfiedRequirements, takesPayments } from '../vendor/sellerState';
-import { requirementsForState } from '../vendor/contract';
+import { requirementsForState, sellerRequirements } from '../vendor/contract';
+import { changeDto, decideChange } from '../vendor/changes';
 import { mediaUrl } from '../vendor/media';
 import { assignBands, bandSummaries, BandRangeRefused, releaseBands } from '../vendor/bands';
 import {
@@ -130,6 +130,7 @@ export const adminVendorsRouter = router({
         include: {
           locations: { include: { menuVenue: { select: { name: true, address: true } } } },
           seats: { where: { role: 'owner' }, select: { id: true, state: true, userId: true, invitedAt: true } },
+          changes: { where: { state: 'pending' }, orderBy: { createdAt: 'asc' } },
         },
         orderBy: { createdAt: 'desc' },
         take: 10_000,
@@ -142,6 +143,7 @@ export const adminVendorsRouter = router({
         contactEmail: seller.contactEmail,
         state: seller.state,
         awaitingApproval: awaitingApproval(seller, seller.locations),
+        changesWaiting: seller.changes.length,
         pausedAt: seller.pausedAt,
         createdAt: seller.createdAt,
         ownerInvitedAt: seller.seats.find((seat) => seat.state === 'INVITED')?.invitedAt ?? null,
@@ -176,6 +178,8 @@ export const adminVendorsRouter = router({
           missing: [...live].filter((id) => !satisfied.includes(id)),
           outstanding: outstandingRequirements(seller, seller.locations),
           takesPayments: takesPayments(seller),
+          // What an approved business wants instead of what guests see now.
+          changes: seller.changes.map(changeDto),
           // Nobody at Bytspot invited it, so an admin has to check who it is.
           selfRegistered: seller.seats.some((seat) => seat.userId === seller.createdByUserId),
           bands: bands.get(seller.id) ?? { total: 0, active: 0, lost: 0, ranges: [] },
@@ -187,7 +191,11 @@ export const adminVendorsRouter = router({
       };
     }),
 
-  /** Approves a business. It goes live now if it is finished, or when it finishes. */
+  /**
+   * Approves a business, which goes live. Refused until its name, email and
+   * place are all there: an admin approves what they can see, and nothing
+   * added later goes live unchecked.
+   */
   approve: protectedProcedure
     .use(rateLimitMiddleware({ windowMs: 60_000, max: 30, label: 'admin-vendors-approve' }))
     .input(z.object({ sellerId: z.string().min(1).max(64) }))
@@ -195,6 +203,12 @@ export const adminVendorsRouter = router({
       const group = assertBytspotAdmin(ctx.user);
       const seller = await db.vendorSeller.findUnique({ where: { id: input.sellerId }, include: { locations: true } });
       if (!seller || seller.state === 'CLOSED') throw new TRPCError({ code: 'NOT_FOUND', message: 'No such business.' });
+
+      const met = satisfiedRequirements(seller, seller.locations);
+      const missing = sellerRequirements().filter((entry) => requirementsForState('ACTIVE').includes(entry.id) && !met.includes(entry.id));
+      if (missing.length) {
+        throw new TRPCError({ code: 'PRECONDITION_FAILED', message: `Not ready to approve. Still missing: ${missing.map((entry) => entry.label).join(', ')}.` });
+      }
 
       // Conditional, so two admins approving at once record one approver.
       await db.vendorSeller.updateMany({
@@ -215,6 +229,29 @@ export const adminVendorsRouter = router({
         detail: { sellerId: seller.id, state: verified.seller.state },
       });
       return { state: verified.seller.state, live: verified.seller.state === 'ACTIVE' };
+    }),
+
+  /** Answers a change an approved business asked for. Approving shows it to guests; either way the owner is emailed. */
+  decideChange: protectedProcedure
+    .use(rateLimitMiddleware({ windowMs: 60_000, max: 30, label: 'admin-vendors-decide-change' }))
+    .input(z.object({ changeId: z.string().min(1).max(64), approve: z.boolean(), note: z.string().max(PAUSE_REASON_MAX).optional() }))
+    .mutation(async ({ ctx, input }) => {
+      const group = assertBytspotAdmin(ctx.user);
+      const { sellerId, change, note } = await decideChange(input.changeId, input.approve, input.note ?? null, ctx.user.userId).catch(decisionError);
+      if (input.approve) {
+        const seller = await db.vendorSeller.findUnique({ where: { id: sellerId }, include: { locations: true } });
+        if (seller) await advanceSeller(seller, seller.locations);
+      }
+      const owner = await db.vendorSeller.findUnique({ where: { id: sellerId }, select: { contactEmail: true } });
+      if (owner?.contactEmail) {
+        const what = change.kind === 'name' ? change.legalName! : [change.label, change.address].filter(Boolean).join(', ');
+        void sendBusinessChangeDecidedEmail(owner.contactEmail, { what, approved: input.approve, note });
+      }
+      auditAdminAction({
+        actorId: ctx.user.userId, actorEmail: ctx.user.email, group, action: 'admin.vendors.decideChange',
+        detail: { sellerId, changeId: change.id, kind: change.kind, approved: input.approve },
+      });
+      return { decided: true as const };
     }),
 
   /**

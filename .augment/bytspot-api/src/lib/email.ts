@@ -516,6 +516,42 @@ export async function sendBusinessRegisteredEmail(to: string, business: { legalN
   }
 }
 
+async function sendBusinessNote(to: string, note: { subject: string; title: string; body: string }, label: string): Promise<void> {
+  const resend = getResend();
+  if (!resend) return;
+  try {
+    await resend.emails.send({
+      from: FROM,
+      to,
+      subject: note.subject,
+      html: `
+        <div style="font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif; max-width: 480px; margin: 0 auto; background: #0d0d0d; color: #fff; border-radius: 16px; padding: 32px;">
+          <h1 style="font-size: 22px; font-weight: 700; margin: 0 0 8px;">${escapeHtml(note.title)}</h1>
+          <p style="color: #ddd; font-size: 16px; line-height: 1.5; margin: 0; white-space: pre-line;">${escapeHtml(note.body)}</p>
+        </div>
+      `,
+    });
+  } catch (err: any) {
+    console.error(`[email] ${label} failed:`, err?.message);
+  }
+}
+
+/** An approved business asked to change its name or a place. Logged, not thrown: it waits in admin. */
+export function sendBusinessChangeEmail(to: string, legalName: string): Promise<void> {
+  return sendBusinessNote(to, {
+    subject: `${legalName} wants to change its details`, title: 'A change needs your approval',
+    body: `${legalName} asked to change its name or a place. Guests still see the approved details. Check it in admin, under Vendors.`,
+  }, 'sendBusinessChangeEmail');
+}
+
+/** Bytspot's answer to that change, with the reason when it was turned down. */
+export function sendBusinessChangeDecidedEmail(to: string, decided: { what: string; approved: boolean; note: string | null }): Promise<void> {
+  return sendBusinessNote(to, decided.approved
+    ? { subject: 'Your change is live on Bytspot', title: 'Change approved', body: `Guests now see: ${decided.what}` }
+    : { subject: 'Your change was not approved', title: 'Change not approved', body: `${decided.what} was not approved, so guests still see your current details.${decided.note ? `\n\nReason: ${decided.note}` : ''}` },
+  'sendBusinessChangeDecidedEmail');
+}
+
 export interface BookingRecheckNotice {
   name: string;
   provider: string;

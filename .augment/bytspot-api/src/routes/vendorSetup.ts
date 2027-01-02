@@ -4,7 +4,7 @@ import type { VendorLocation, VendorSeller } from '@prisma/client';
 import { db } from '../lib/db';
 import { normalizeEmail } from '../lib/contactHash';
 import { captureError } from '../lib/observability';
-import { sendVendorVerifiedEmail } from '../lib/email';
+import { sendBusinessChangeEmail, sendVendorVerifiedEmail } from '../lib/email';
 import { requireSetupAccess, requireVendorSeat } from '../middleware/vendorAuth';
 import { config } from '../config';
 import {
@@ -22,6 +22,8 @@ import { candidateBlockers, geocode, geocodeIsConfigured, knownTimezone, timezon
 import { onboardingLink, payoutIsConfigured, refreshPayout, storedPayout } from '../vendor/payout';
 import { coverUrlFor } from '../vendor/media';
 import { BUSINESS_PAYOUT_REFRESH_PATH, BUSINESS_PAYOUT_RETURN_PATH } from '../services/hostPayouts';
+import { VendorDecisionRefused } from '../vendor/adminDecisions';
+import { askName, askPlace, isReviewed, pendingChanges, placeIdentityChanged, withdrawChange, type PendingChangeDto } from '../vendor/changes';
 import { advanceSeller, markVerified } from '../vendor/sellerState';
 
 const router = Router();
@@ -42,6 +44,8 @@ interface ProfileBody {
   verifiedAt?: string;
   locations: unknown[];
   payout?: unknown;
+  /** Asked for after approval and waiting on Bytspot; guests still see the values above. */
+  pendingChanges: PendingChangeDto[];
 }
 
 function locationDto(location: VendorLocation, coverUrl?: string) {
@@ -78,7 +82,13 @@ async function profileFor(seller: VendorSeller): Promise<ProfileBody> {
     verifiedAt: seller.verifiedAt?.toISOString(),
     locations: locations.map((location) => locationDto(location, coverUrlFor(location.media))),
     payout: storedPayout(seller),
+    pendingChanges: await pendingChanges(seller.id),
   };
+}
+
+/** Tells the team once that a live business wants a change checked. Never throws. */
+function tellTeamOfChange(seller: VendorSeller): void {
+  if (config.vendorLeadEmail) void sendBusinessChangeEmail(config.vendorLeadEmail, seller.legalName ?? 'A business');
 }
 
 /** The console's own origin, so a link lands in the console rather than on the API's host. */
@@ -173,7 +183,13 @@ router.post('/vendor/profile', requireVendorSeat, requireSetupAccess, async (req
       data.contactEmail = email;
     }
 
-    await db.vendorSeller.update({ where: { id: req.vendor!.seller.id }, data });
+    const seller = req.vendor!.seller;
+    // An approved name is what Bytspot checked, so a new one waits for an admin.
+    if (data.legalName !== undefined && isReviewed(seller)) {
+      if (data.legalName !== seller.legalName && await askName(seller.id, data.legalName)) tellTeamOfChange(seller);
+      delete data.legalName;
+    }
+    if (Object.keys(data).length) await db.vendorSeller.update({ where: { id: seller.id }, data });
     await respondWithProfile(req, res, req.vendor!.seller.id);
   } catch (err) {
     captureError(err, { route: 'vendor/profile:post' });
@@ -292,6 +308,23 @@ router.post('/vendor/locations', requireVendorSeat, requireSetupAccess, async (r
       website: normalizeWebsite(parsed.data.website) ?? null,
     };
 
+    const seller = req.vendor!.seller;
+    if (isReviewed(seller)) {
+      const place = parsed.data.id
+        ? await db.vendorLocation.findFirst({ where: { id: parsed.data.id, sellerId, state: { not: 'CLOSED' } } }) : null;
+      const moved = !place || placeIdentityChanged(place, fields);
+      if (place) {
+        // What an admin never checked changes at once.
+        const now = { phone: fields.phone, website: fields.website, ...(moved ? {} : { radiusMiles: fields.radiusMiles, timezone: fields.timezone }) };
+        await db.vendorLocation.updateMany({ where: { id: place.id, sellerId }, data: now });
+      }
+      // A phone-only save leaves an address already waiting where it is.
+      const asked = moved && await askPlace(sellerId, place?.id, fields, place ? undefined : parsed.data.state === 'ACTIVE' ? 'ACTIVE' : 'DRAFT');
+      if (asked) tellTeamOfChange(seller);
+      await respondWithProfile(req, res, sellerId);
+      return;
+    }
+
     // Scoped by seller as well as id, so an id belonging to another business
     // updates nothing rather than updating theirs.
     const updated = parsed.data.id
@@ -307,7 +340,26 @@ router.post('/vendor/locations', requireVendorSeat, requireSetupAccess, async (r
 
     await respondWithProfile(req, res, sellerId);
   } catch (err) {
+    if (err instanceof VendorDecisionRefused) {
+      res.status(409).json({ error: 'Not saved', blockers: [err.message] });
+      return;
+    }
     captureError(err, { route: 'vendor/locations' });
+    res.status(500).json({ error: 'Internal error' });
+  }
+});
+
+/** Takes back a change Bytspot has not decided yet. */
+router.post('/vendor/changes/:id/withdraw', requireVendorSeat, requireSetupAccess, async (req, res) => {
+  try {
+    const sellerId = req.vendor!.seller.id;
+    if (!(await withdrawChange(sellerId, String(req.params.id)))) {
+      res.status(409).json({ error: 'Already decided', blockers: ['Bytspot already answered this one. Refresh to see it'] });
+      return;
+    }
+    await respondWithProfile(req, res, sellerId);
+  } catch (err) {
+    captureError(err, { route: 'vendor/changes/withdraw' });
     res.status(500).json({ error: 'Internal error' });
   }
 });

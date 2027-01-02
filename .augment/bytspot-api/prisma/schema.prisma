@@ -1603,6 +1603,7 @@ model VendorSeller {
   tickets       VendorTicket[]
   activities    VenuePromo[]
   welcomePages  VendorWelcomePage[]
+  changes       VendorChange[]
 
   @@index([state])
   @@map("vendor_sellers")
@@ -1674,10 +1675,36 @@ model VendorLocation {
   menuVenue Venue? @relation("MenuVenue", fields: [menuVenueId], references: [id], onDelete: SetNull)
   menuDishes VendorMenuDish[]
   welcomePage VendorWelcomePage?
+  changes VendorChange[]
 
   /// Every profile read filters a seller's places by state.
   @@index([sellerId, state])
   @@map("vendor_locations")
+}
+
+/// A change an approved business asked for (its name, or a place) that guests do
+/// not see until a Bytspot admin approves it. `data` is never edited: a newer
+/// ask is a new row, so an admin approves exactly what they were shown.
+model VendorChange {
+  id              String    @id @default(cuid())
+  sellerId        String    @map("seller_id")
+  /// Null for the name, and for a place that does not exist yet.
+  locationId      String?   @map("location_id")
+  /// name | place
+  kind            String
+  data            Json
+  /// pending | approved | rejected | withdrawn
+  state           String    @default("pending")
+  note            String?
+  createdAt       DateTime  @default(now()) @map("created_at")
+  decidedAt       DateTime? @map("decided_at")
+  decidedByUserId String?   @map("decided_by_user_id")
+
+  seller   VendorSeller    @relation(fields: [sellerId], references: [id], onDelete: Cascade)
+  location VendorLocation? @relation(fields: [locationId], references: [id], onDelete: Cascade)
+
+  @@index([sellerId, state])
+  @@map("vendor_changes")
 }
 
 /// A registered receiver. It carries the seat that created it rather than its

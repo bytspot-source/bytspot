@@ -1,5 +1,5 @@
 /**
- * Weekly: email the admin inbox the booking links that guests no longer see,
+ * Weekly: email the admin inbox the booking and ordering links that guests no longer see,
  * or will stop seeing within 14 days, so someone opens and re-saves them.
  *
  * Runs against the database directly, like the other jobs. Sends nothing when
@@ -11,7 +11,7 @@ process.env.BYTSPOT_RUNTIME = 'job';
 
 async function main(): Promise<void> {
   const { config } = await import('../config');
-  const { bookingLinksToRecheck } = await import('../services/bookingRecheck');
+  const { bookingLinksToRecheck, orderingLinksToRecheck } = await import('../services/bookingRecheck');
   const { sendBookingRecheckEmail } = await import('../lib/email');
   const { initErrorTracking } = await import('../lib/observability');
   initErrorTracking();
@@ -20,7 +20,7 @@ async function main(): Promise<void> {
     console.log('[booking-recheck] SAFETY_ALERT_EMAIL is not set; nothing sent');
     return;
   }
-  const items = await bookingLinksToRecheck();
+  const items = (await Promise.all([bookingLinksToRecheck(), orderingLinksToRecheck()])).flat();
   if (!items.length) {
     console.log('[booking-recheck] nothing to re-check');
     return;

@@ -13,6 +13,7 @@ import {
   BOOKING_EXPIRY_MAX_MS, BOOKING_URL_PASTE_MAX, bookingLinkCheck, bookingLinkExpired, bookingLinkFresh, cleanBookingUrl,
 } from '../services/bookingProviders';
 import { bookingLinksToRecheck } from '../services/bookingRecheck';
+import { cleanOrderingUrl, orderingLinkFrom, orderingUrlError } from '../services/orderingLinks';
 import { db } from '../lib/db';
 import { getRedis } from '../lib/redis';
 import { assertBytspotAdmin, auditAdminAction } from '../services/adminRbac';
@@ -180,6 +181,7 @@ async function forgetVenueLists(): Promise<void> {
 const listedSelect = {
   id: true, name: true, slug: true, address: true, category: true, googlePlaceId: true, discoverable: true,
   bookingProvider: true, bookingUrl: true, bookingCheckedAt: true, bookingExpiresAt: true, listedAt: true,
+  orderingUrl: true, orderingCheckedAt: true,
   onlineOnly: true, website: true, verificationNote: true, verifiedAt: true, capacity: true,
 } satisfies Prisma.VenueSelect;
 
@@ -287,6 +289,8 @@ export const adminPlacesRouter = router({
           // Guests stop seeing a link nobody has checked in 90 days; the admin re-saves it to check it again.
           bookingStale: Boolean(v.bookingUrl) && !bookingLinkFresh(v.bookingCheckedAt, now.getTime()),
           bookingDueAt: v.bookingUrl && v.bookingCheckedAt ? bookingLinkCheck(v.bookingCheckedAt, now.getTime()).dueAt : null,
+          ordering: orderingLinkFrom(v.orderingUrl), orderingCheckedAt: v.orderingCheckedAt,
+          orderingStale: Boolean(v.orderingUrl) && !bookingLinkFresh(v.orderingCheckedAt, now.getTime()),
           numbers: numbers.get(v.id)!,
           // The venue's own number, or null when the category estimate applies.
           capacity: v.capacity,
@@ -703,6 +707,33 @@ export const adminPlacesRouter = router({
       const { code, expiresAt } = signPitchCode(venue.id);
       auditAdminAction({ actorId: ctx.user.userId, actorEmail: ctx.user.email, group, action: 'admin.places.pitchLink', detail: { venueId: venue.id } });
       return { url: pitchUrl(code), expiresAt, numbers: (await loadPitchNumbers([venue], new Date())).get(venue.id)! };
+    }),
+
+  /**
+   * Sets a listed place's own online ordering page, or removes it with null.
+   * The admin has opened the link, so saving stamps now as its check date.
+   */
+  setOrdering: protectedProcedure
+    .use(rateLimitMiddleware({ windowMs: 60_000, max: 30, label: 'admin-places-ordering' }))
+    .input(z.object({
+      venueId: z.string().min(1).max(64),
+      url: z.string().trim().min(1).max(BOOKING_URL_PASTE_MAX).nullable(),
+    }))
+    .mutation(async ({ ctx, input }) => {
+      const group = assertBytspotAdmin(ctx.user);
+      const url = input.url ? cleanOrderingUrl(input.url) : null;
+      const problem = url ? orderingUrlError(url) : null;
+      if (problem) throw new TRPCError({ code: 'BAD_REQUEST', message: problem });
+      const venue = await db.venue.findFirst({ where: { id: input.venueId, listedAt: { not: null } }, select: { id: true } });
+      if (!venue) throw new TRPCError({ code: 'NOT_FOUND', message: 'That place is not listed.' });
+      await db.venue.update({ where: { id: venue.id }, data: { orderingUrl: url, orderingCheckedAt: url ? new Date() : null } });
+      const ordering = orderingLinkFrom(url);
+      auditAdminAction({
+        actorId: ctx.user.userId, actorEmail: ctx.user.email, group, action: 'admin.places.setOrdering',
+        detail: { venueId: venue.id, ordering: ordering ? ordering.label ?? 'website' : 'none' },
+      });
+      await forgetVenueLists();
+      return { ordering };
     }),
 
   /**

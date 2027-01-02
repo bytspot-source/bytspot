@@ -220,6 +220,10 @@ model Venue {
   bookingCheckedAt   DateTime? @map("booking_checked_at")
   /// When an event's booking link stops being shown (the event is over). Null: no end.
   bookingExpiresAt   DateTime? @map("booking_expires_at")
+  /// The restaurant's own online ordering page and when an admin last opened it
+  /// (venues_ordering_link_shape). The guest orders and pays there.
+  orderingUrl        String?   @map("ordering_url")
+  orderingCheckedAt  DateTime? @map("ordering_checked_at")
   /// Set when a Bytspot admin listed the place, which also makes it a lead.
   listedAt           DateTime? @map("listed_at")
   listedByUserId     String?   @map("listed_by_user_id")
